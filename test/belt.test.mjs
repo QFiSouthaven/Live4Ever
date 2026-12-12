@@ -718,7 +718,7 @@ test("MCP framing: non-object/array lines error; id-carrying notification errors
   const raw = [
     JSON.stringify("just a string"),
     JSON.stringify(123),
-    JSON.stringify([{ jsonrpc: "2.0", id: 9, method: "ping" }]), // batch → rejected, never silently swallowed
+    JSON.stringify([{ jsonrpc: "2.0", id: 9, method: "ping" }]), // batch → answered per element
     JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "selftest", version: "1" } } }),
     JSON.stringify({ jsonrpc: "2.0", id: 7, method: "notifications/initialized" }), // must not hang
     JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "belt_list", arguments: {} } }), // notification: no response
@@ -730,8 +730,8 @@ test("MCP framing: non-object/array lines error; id-carrying notification errors
   assert.ok(ping && ping.result && ping.error === undefined, "ping must succeed with a result and no error");
   const n7 = msgs.find((m) => m.id === 7);
   assert.equal(n7.error.code, -32600, "notification method with an id must error, not hang");
-  assert.ok(!msgs.some((m) => m.id === 9), "batch must not be dispatched as a request");
-  assert.equal(msgs.filter((m) => m.id === null && m.error?.code === -32600).length, 3, "string/number/array each get one -32600");
+  assert.ok(msgs.find((m) => m.id === 9 && !m.error), "batch element answered individually, not swallowed");
+  assert.equal(msgs.filter((m) => m.id === null && m.error?.code === -32600).length, 2, "string/number each get one -32600");
   assert.ok(!msgs.some((m) => m.result?.content), "tools/call notification must not execute-and-respond");
 });
 
@@ -939,6 +939,24 @@ function mcpSession(messages, env) {
     child.stderr.on("data", (c) => process.stderr.write(c));
     child.on("error", reject);
     for (const m of messages) child.stdin.write(JSON.stringify(m) + "\n");
+  });
+}
+
+// async child: in-process fake HTTP servers can never answer while spawnSync
+// blocks the event loop — anything whose child talks to a test-process server
+// must spawn asynchronously
+function runNodeAsync(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      env: { ...process.env, NODE_TEST_CONTEXT: "1", ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (c) => (stdout += c));
+    child.stderr.on("data", (c) => (stderr += c));
+    child.on("error", reject);
+    const t = setTimeout(() => { child.kill(); reject(new Error("runNodeAsync timeout: " + stderr.slice(0, 200))); }, 30000);
+    child.on("close", (status) => { clearTimeout(t); resolve({ status, stdout, stderr }); });
   });
 }
 
@@ -1358,6 +1376,31 @@ test("services-toml: trailing comments on table headers don't hide the table", a
   }
 });
 
+test("services-toml: [models]#nospace preserved; [models] inside multiline string ignored", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-stns-"));
+  const out = path.join(dir, "services.toml");
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    await runNode([script, "--write", "--out", out]);
+    const base = fs.readFileSync(out, "utf8");
+    // zero space before # is valid TOML — the pin must survive --write
+    fs.writeFileSync(out, base.replace("[models]\n", '[models]#operator pin\ndevelopment = "my-pinned-model"\n'));
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/);
+    await runNode([script, "--write", "--out", out]);
+    assert.match(fs.readFileSync(out, "utf8"), /development = "my-pinned-model"/);
+    // a bare [models] line inside a multi-line string is NOT the section header
+    fs.writeFileSync(out, [
+      'note = """', "[models]", 'evil = "y"', '"""',
+      "[services]", 'development = "http://127.0.0.1:8767"',
+      "[models]", 'development = "real-pin"', "",
+    ].join("\n"));
+    await runNode([script, "--write", "--out", out]);
+    const after = fs.readFileSync(out, "utf8");
+    assert.match(after, /development = "real-pin"/, "real [models] section preserved");
+    assert.ok(!after.includes('evil = "y"'), "fake header inside multiline string must not be treated as [models]");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("services-toml --check flags an empty foreign table", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-stempty-"));
   const out = path.join(dir, "services.toml");
@@ -1385,6 +1428,214 @@ test("dropRuntimeRecord(id, expectedPid) spares a record replaced mid-kill", () 
   `);
   assert.equal(out.kept, 424242, "wrong expectedPid must not delete the record");
   assert.ok(out.gone, "matching expectedPid deletes");
+});
+
+// ---- round 9: MCP framing, LLM model guard, store-shape quarantine, tails ----
+
+test("MCP: JSON-RPC batch answered per element; null-id request rejected", async () => {
+  const lines = [
+    { jsonrpc: "2.0", id: 1, method: "ping" },
+    [{ jsonrpc: "2.0", id: 3, method: "ping" }, { jsonrpc: "2.0", id: 4, method: "ping" }],
+    { jsonrpc: "2.0", id: null, method: "ping" },
+  ];
+  const got = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(HUB, "mcp", "belt-mcp.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+    const responses = [];
+    const t = setTimeout(() => { child.kill(); reject(new Error("MCP batch timeout: " + JSON.stringify(responses))); }, 15000);
+    let buf = "";
+    child.stdout.on("data", (c) => {
+      buf += c;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) { try { responses.push(JSON.parse(l)); } catch { /* noise */ } } }
+      if ([1, 3, 4].every((id) => responses.some((r) => r.id === id)) && responses.some((r) => r.id === null)) {
+        clearTimeout(t); child.stdin.end(); child.on("close", () => resolve(responses));
+      }
+    });
+    child.on("error", reject);
+    for (const m of lines) child.stdin.write(JSON.stringify(m) + "\n");
+  });
+  assert.ok(got.find((r) => r.id === 1 && !r.error), "ping 1 answered");
+  assert.ok(got.find((r) => r.id === 3 && !r.error), "batch element 3 answered individually");
+  assert.ok(got.find((r) => r.id === 4 && !r.error), "batch element 4 answered individually");
+  assert.equal(got.find((r) => r.id === null).error.code, -32600, "null-id request rejected, not swallowed");
+});
+
+test("MCP belt_call rejects the CLI-only @file body form", async () => {
+  const rs = await mcpSession([
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "belt_call", arguments: { id: "nope", method: "POST", path: "/x", body: "@C:\\Windows\\win.ini" } } },
+  ]);
+  const r = rs.find((x) => x.id === 1);
+  assert.match(r.result.content[0].text, /must be a JSON object/, "@file must not read server files over MCP");
+});
+
+test("llmChat refuses models the backend does not have (fake backends via seam)", async () => {
+  const lm = http.createServer((req, res) => {
+    if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: "m-a" }, { id: "empty-m" }] }));
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      const model = JSON.parse(b).model;
+      res.end(JSON.stringify({ choices: [{ message: { content: model === "empty-m" ? "" : "lm-answer" }, finish_reason: "stop" }] }));
+    });
+  });
+  const oll = http.createServer((req, res) => {
+    if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [{ name: "ollama-only" }] }));
+    req.on("data", () => {});
+    req.on("end", () => res.end(JSON.stringify({ message: { content: "oll-answer" } })));
+  });
+  await new Promise((r) => lm.listen(0, "127.0.0.1", r));
+  await new Promise((r) => oll.listen(0, "127.0.0.1", r));
+  try {
+    const r = await runNodeAsync(["--input-type=module", "-e", `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      const r1 = await lib.llmChat("hi", { model: "not-loaded-anywhere" });
+      const r2 = await lib.llmChat("hi");
+      const r3 = await lib.llmChat("hi", { model: "ollama-only" });
+      const r4 = await lib.llmChat("hi", { model: "empty-m" });
+      console.log(JSON.stringify({
+        r1: { ok: r1.ok, msg: r1.message || "" }, r2: { ok: r2.ok, backend: r2.backend, text: r2.text },
+        r3: { ok: r3.ok, backend: r3.backend }, r4: { ok: r4.ok, msg: r4.message || "" } }));
+    `], {
+      L4E_LMSTUDIO_BASE: `http://127.0.0.1:${lm.address().port}`,
+      L4E_OLLAMA_BASE: `http://127.0.0.1:${oll.address().port}`,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout.trim().split("\n").pop());
+    assert.equal(out.r1.ok, false, "unknown model must not be POSTed anywhere (Ollama would auto-pull)");
+    assert.match(out.r1.msg, /not loaded/);
+    assert.deepEqual([out.r2.ok, out.r2.backend, out.r2.text], [true, "lmstudio", "lm-answer"]);
+    assert.deepEqual([out.r3.ok, out.r3.backend], [true, "ollama"], "model Ollama has is served by Ollama");
+    assert.equal(out.r4.ok, false, "empty answer is not success");
+    assert.match(out.r4.msg, /empty/);
+  } finally {
+    lm.close(); oll.close();
+  }
+});
+
+test("loadIdeas quarantines a mis-shaped ideas.json instead of wedging consumers", () => {
+  const out = inStore("ideasshape", (dir) => fs.writeFileSync(path.join(dir, "ideas.json"), "{}"), () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs";
+    const store = lib.loadIdeas();
+    const quarantined = fs.readdirSync(process.env.L4E_STORE_DIR).filter((f) => f.startsWith("ideas.json.corrupt-"));
+    const idea = lib.addIdea({ title: "__selftest__ recovery", mvp: "x", eta: "1m" });
+    console.log(JSON.stringify({ ideas: store.ideas.length, quarantined: quarantined.length, added: idea.id.startsWith("idea-") }));
+  `);
+  assert.equal(out.ideas, 0);
+  assert.equal(out.quarantined, 1, "mis-shaped file moved aside, not silently ignored");
+  assert.ok(out.added, "idea pipeline usable after quarantine");
+});
+
+test("belt idea import sanitizes status and strips build markers", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-imp-"));
+  const belt = (...args) => spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), ...args], { encoding: "utf8", env: seamEnv(dir), timeout: 30000 });
+  try {
+    const file = path.join(dir, "in.json");
+    fs.writeFileSync(file, JSON.stringify({ ideas: [
+      { id: "h1", title: "t", status: 77 },
+      { id: "h2", title: "u", status: "new", build: { phase: "generating", startedAt: "2100-01-01T00:00:00Z" } },
+    ] }));
+    const r = belt("idea", "import", file);
+    assert.equal(r.status, 0, r.stderr);
+    const store = JSON.parse(fs.readFileSync(path.join(dir, "ideas.json"), "utf8"));
+    assert.equal(store.ideas.find((i) => i.id === "h1").status, "new", "non-string status coerced");
+    assert.equal(store.ideas.find((i) => i.id === "h2").build, undefined, "imported build marker stripped (future startedAt would wedge the guard)");
+    const list = belt("idea", "list");
+    assert.equal(list.status, 0, "list must not crash on imported entries");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("tailLog reads only the tail of a large log", () => {
+  const out = inStore("tailbig", (dir) => {
+    fs.mkdirSync(path.join(dir, "logs"));
+    const lines = [];
+    for (let i = 0; i < 20000; i++) lines.push(`line-${i} ${"x".repeat(50)}`);
+    fs.writeFileSync(path.join(dir, "logs", "bigtool.log"), lines.join("\n"));
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    const t = await lib.tailLog("bigtool", 3);
+    const lines = t.split("\\n");
+    console.log(JSON.stringify({ last: lines[lines.length - 1], count: lines.length }));
+  `);
+  assert.equal(out.count, 3);
+  assert.match(out.last, /^line-19999/);
+});
+
+test("restCall treats 3xx as not-ok", async () => {
+  const srv = http.createServer((req, res) => { res.statusCode = 302; res.setHeader("location", "/elsewhere"); res.end(""); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-3xx-"));
+  try {
+    fs.writeFileSync(path.join(dir, "redir.tool.json"), JSON.stringify({ id: "redir", name: "R", path: HUB, kind: "service", summary: "s", run: { port: srv.address().port } }));
+    const r = await runNodeAsync(["--input-type=module", "-e", `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      const r = await lib.restCall("redir", "GET", "/");
+      console.log(JSON.stringify({ ok: r.ok, status: r.status }));
+    `], { L4E_TOOLS_DIR: dir });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout.trim().split("\n").pop());
+    assert.equal(out.status, 302);
+    assert.equal(out.ok, false, "3xx must not report success with an empty body");
+  } finally { srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("writeJson: rename blocked by a held-open target fails after retries, leaves no tmp", () => {
+  const out = inStore("wjperm", null, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs"; import path from "node:path";
+    const p = path.join(process.env.L4E_STORE_DIR, "locked.json");
+    lib.writeJson(p, { v: 1 });
+    const fd = fs.openSync(p, "r"); // Windows: rename over an open handle fails EPERM
+    let threw = null;
+    try { lib.writeJson(p, { v: 2 }); } catch (e) { threw = e.code; }
+    const residue = fs.readdirSync(process.env.L4E_STORE_DIR).filter((f) => f.includes(".tmp-"));
+    const content = JSON.parse(fs.readFileSync(p, "utf8")).v;
+    fs.closeSync(fd);
+    lib.writeJson(p, { v: 3 });
+    console.log(JSON.stringify({ threw, residue, content, after: JSON.parse(fs.readFileSync(p, "utf8")).v }));
+  `);
+  assert.equal(out.threw, "EPERM", "all retry attempts burn while the handle is held");
+  assert.deepEqual(out.residue, [], "tmp cleaned up on final failure");
+  assert.equal(out.content, 1, "original store intact");
+  assert.equal(out.after, 3, "write succeeds once the lock is released");
+});
+
+test("p0-synthesize: pushes verdict, dedupes issues, any-2xx log counts ok (fake hub)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-p0syn-"));
+  const canon = path.join(dir, "canon");
+  fs.mkdirSync(path.join(canon, "src", "synthesis"), { recursive: true });
+  fs.writeFileSync(path.join(canon, "src", "synthesis", "agent.js"),
+    `require("fs").writeFileSync("synthesis-result.json", JSON.stringify({ verdict: "ok", issues: [{ type: "t", severity: "s", message: "m1" }] })); console.log("VERDICT ok");`);
+  const seen = { issues: [], logs: 0 };
+  const hub = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/health") return res.end("{}");
+      if (req.url === "/memory") return res.end(JSON.stringify({ projects: { proj: { memoryPath: canon } } }));
+      if (req.url === "/memory/proj" && req.method === "GET") return res.end(JSON.stringify({ issues: seen.issues }));
+      if (req.url === "/memory/proj/log" && req.method === "POST") { seen.logs++; res.statusCode = 200; return res.end("{}"); } // 200, not 201 — pins any-2xx acceptance
+      if (req.url === "/memory/proj/issues" && req.method === "POST") { seen.issues.push(JSON.parse(b).issue); res.statusCode = 201; return res.end("{}"); }
+      res.statusCode = 404; res.end("{}");
+    });
+  });
+  await new Promise((r) => hub.listen(0, "127.0.0.1", r));
+  try {
+    const run = () => runNodeAsync([path.join(HUB, "scripts", "p0-synthesize.mjs"), canon],
+      { P0_CANON: canon, P0_API: `http://127.0.0.1:${hub.address().port}` });
+    const r1 = await run();
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.match(r1.stdout, /log=ok new-issues=1/);
+    const r2 = await run();
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.match(r2.stdout, /new-issues=0/);
+    assert.match(r2.stdout, /dupes skipped: 1/);
+    assert.equal(seen.logs, 2);
+  } finally {
+    hub.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("belt-add: decimal-only --port and port-collision warning (seam tools dir)", () => {
