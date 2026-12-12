@@ -155,16 +155,16 @@ export async function startTool(id) {
   }
   child.unref();
   const rt = runtime();
-  // re-check right before the save: two simultaneous starts (dashboard + CLI)
-  // both pass the guard above; the loser reaps its duplicate instead of
-  // orphaning the winner's tracked pid
+  // re-check right before the save narrows (does not fully close) the
+  // concurrent-start window: a caller that recorded between our guard and this
+  // save wins, and we reap our own duplicate instead of orphaning their pid
   const rival = rt.running?.[t.id];
   if (rival?.pid && rival.pid !== child.pid && pidAlive(rival.pid)) {
     try {
       if (process.platform === "win32") spawn(`taskkill /PID ${child.pid} /T /F`, { shell: true, stdio: "ignore" });
       else process.kill(-child.pid, "SIGTERM");
     } catch { /* already gone */ }
-    return { ok: true, message: `${id}: already starting/running (pid ${rival.pid}) — duplicate spawn reaped` };
+    return { ok: true, message: `${id}: already starting/running (pid ${rival.pid}) — duplicate spawn reaped`, pid: rival.pid };
   }
   rt.running[t.id] = { pid: child.pid, startedAt: nowIso(), cmd: t.run.cmd, cwd, logPath };
   saveRuntime(rt);
@@ -640,8 +640,10 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
     idea.build = { startedAt: nowIso(), via: "linkedActions", results };
     idea.updatedAt = nowIso();
     saveIdea();
-    remember(`${id} "${idea.title}" → linkedActions ${results.filter((r) => r.ok).length}/${results.length} ok — idea ${idea.status}`,
-      "belt", { kind: "build-outcome" });
+    // remember() is best-effort: an EPERM on the memory append must not make
+    // the outer catch misclassify a fully executed build as a crash
+    try { remember(`${id} "${idea.title}" → linkedActions ${results.filter((r) => r.ok).length}/${results.length} ok — idea ${idea.status}`,
+      "belt", { kind: "build-outcome" }); } catch { /* outcome already stored */ }
     return { ok: allOk, message: `${id} → ${results.length} linked action(s): ${allOk ? (allExecuted ? "all executed" : "ok, manual actions pending") : "some failed"} — idea status: ${idea.status}`, results };
     } catch (e) {
       // a throw after the marker (store rename EPERM, remember() failure…) must
@@ -723,8 +725,9 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   };
   idea.updatedAt = nowIso();
   saveIdea();
-  remember(`${id} "${idea.title}" → ${idea.status} via drive-app-builder${resp?.appName ? ` (${resp.appName})` : ""}${verification ? `, verify ${verification.status}` : ", verify skipped"}`,
-    "belt", { tool: "drive-app-builder", kind: "build-outcome" });
+  // best-effort: a memory-append failure must not fail an already-stored build
+  try { remember(`${id} "${idea.title}" → ${idea.status} via drive-app-builder${resp?.appName ? ` (${resp.appName})` : ""}${verification ? `, verify ${verification.status}` : ", verify skipped"}`,
+    "belt", { tool: "drive-app-builder", kind: "build-outcome" }); } catch { /* outcome already stored */ }
   const vNote = verification
     ? `, verify: ${verification.status}${verification.ok ? "" : ` (${String(verification.error || verification.message || "see idea.build.verification.logTail").slice(0, 160)})`}`
     : "";
@@ -818,8 +821,9 @@ export function saveOutput(name, content) {
   if (dest === OUTPUTS_DIR || !dest.startsWith(OUTPUTS_DIR + path.sep))
     throw new Error(`output name escapes the store: ${name}`);
   // Windows reserves these names with OR without an extension (con.txt is as
-  // unopenable as con) — fail loudly instead of creating unopenable ghosts
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(path.basename(dest)))
+  // unopenable as con), and strips trailing dots/spaces — "nul " hits the device
+  const base = path.basename(dest).replace(/[. ]+$/, "");
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(base))
     throw new Error(`output name is a Windows reserved device: ${name}`);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   if (content != null) fs.writeFileSync(dest, content, "utf8");

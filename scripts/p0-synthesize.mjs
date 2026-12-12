@@ -16,7 +16,7 @@ import { findTool } from "../lib.mjs";
 const hubTool = findTool("memory-hub");
 const CANON = process.env.P0_CANON || path.join(hubTool?.path || "E:\\P0", "p1Oldcomp");
 const API = process.env.P0_API || `http://127.0.0.1:${hubTool?.run?.port || 4820}`;
-const target = process.argv[2] || CANON;
+const target = path.resolve(process.argv[2] || CANON); // absolute: argv, cwd, and hub-project matching all depend on it
 
 const j = async (method, url, body) => {
   const res = await fetch(API + url, {

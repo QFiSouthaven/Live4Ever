@@ -175,7 +175,7 @@ const commands = {
       const bp = cur?.build;
       if (!dryRun && bp && ["generating", "verifying", "executing"].includes(bp.phase)
         && Date.now() - Date.parse(bp.startedAt || 0) < 45 * 60 * 1000) {
-        console.error(`a build is already in flight (${bp.phase}, started ${bp.startedAt}) — if that build crashed, reset with: belt idea status ${args[1]} new`);
+        console.error(`a build is already in flight (${bp.phase}, started ${bp.startedAt}) — if that build crashed, reset with: belt idea status ${args[1]} new (note: reset does not cancel a genuinely running build)`);
         process.exitCode = 1; return;
       }
       if (args.includes("--async") && !dryRun) {
@@ -220,7 +220,12 @@ const commands = {
       lib.writeJson(lib.IDEAS_FILE, store);
       console.log(`imported ${added} new idea(s) (${incoming.ideas.length - added - skipped} already present${skipped ? `, ${skipped} skipped: missing id` : ""})`);
     } else if (sub === "status") {
-      const i = lib.setIdeaStatus(args[1], args[2] || "noted");
+      const st = args[2] || "noted";
+      // same enum the dashboard and MCP enforce — a typo'd status strands the idea
+      if (!["new", "noted", "building", "built", "dropped"].includes(st)) {
+        console.error(`status must be one of: new, noted, building, built, dropped`); process.exitCode = 1; return;
+      }
+      const i = lib.setIdeaStatus(args[1], st);
       if (!i) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
       console.log(`${i.id} -> ${i.status}`);
     } else console.log("usage: belt idea add|list|next|show|link|status ...");
