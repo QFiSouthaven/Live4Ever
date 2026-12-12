@@ -682,6 +682,7 @@ test("belt dispatches only own commands (prototype keys print usage)", () => {
     const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), cmd], { encoding: "utf8" });
     assert.doesNotMatch(r.stderr, /TypeError|is not a function/, `${cmd} crashed: ${r.stderr}`);
     assert.match(r.stdout + r.stderr, /belt/, `${cmd} should reach usage output`);
+    assert.equal(r.status, 1, `${cmd} must exit 1 (usage is an error, not success)`);
   }
 });
 
@@ -970,6 +971,7 @@ test("MCP handler validation: thrown need() vs returned {error} shapes", async (
     call(4, "belt_llm", { prompt: "" }),
     call(5, "remember", { text: "   " }),
     call(6, "idea_link", { id: "x" }),
+    call(7, "constructor", {}), // prototype lookup must NOT resolve to Object()
   ]);
   const r2 = msgs.find((m) => m.id === 2).result;
   assert.equal(r2.isError, true);
@@ -982,6 +984,8 @@ test("MCP handler validation: thrown need() vs returned {error} shapes", async (
     assert.equal(r.isError, true);
     assert.match(r.content[0].text, re);
   }
+  const r7 = msgs.find((m) => m.id === 7);
+  assert.equal(r7.error?.code, -32602, "prototype-name tool must be 'unknown tool', not a bogus Object() success");
 });
 
 test("MCP idea_build hits the lib in-flight guard; string-'false' flags stay false (isolated)", async () => {
@@ -1076,4 +1080,338 @@ test("round-5c micro-guards: log-path traversal, remember empty, memoryTail boun
   assert.equal(out.lines, 3, "refusals must not append");
   assert.deepEqual(out.neg, ["e3"], "memoryTail(-3) clamps to the last 1 (pre-5c: slice(3) → none)");
   assert.deepEqual(out.str, ["e2", "e3"], "memoryTail('2') coerces the string");
+});
+
+test("ensureUp coerces string timeoutMs (isolated fixture)", () => {
+  // pre-5c: Date.now() + "1000" was string concat → deadline in the epoch
+  // ∞ → infinite poll until the 30s spawn kill. Fixture needs BOTH a closed
+  // port and a live run.cmd — the poll loop is only reached after startTool.
+  const out = inStore("timeout", (dir) => {
+    fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "tools", "slowtool.tool.json"), JSON.stringify({
+      id: "slowtool", name: "Slow", path: HUB, kind: "service", summary: "selftest only",
+      run: { port: 1, cmd: 'node -e "setTimeout(()=>{},4000)"' }, // closed port; sleeper self-expires (cwd=HUB so the temp dir stays deletable)
+    }));
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    const t0 = Date.now();
+    const r = await lib.ensureUp("slowtool", { timeoutMs: "1000" });
+    console.log(JSON.stringify({ ok: r.ok, message: r.message, ms: Date.now() - t0 }));
+  `, (dir) => ({ L4E_TOOLS_DIR: path.join(dir, "tools") }));
+  assert.equal(out.ok, false);
+  assert.match(out.message, /did not come up within 1s/, "string timeoutMs must coerce to a number");
+  assert.ok(out.ms < 10000, `poll loop must not run away (took ${out.ms}ms)`);
+});
+
+// ---- round-7: round-6 CLI guards + services-toml honest --check + belt-add ----
+
+function seamEnv(dir, extra) {
+  return {
+    ...process.env, L4E_STORE_DIR: dir,
+    L4E_P0_MEMORY: path.join(dir, "p0-absent.json"), NODE_TEST_CONTEXT: "1", ...extra,
+  };
+}
+
+test("belt CLI usage errors exit 1 (unknown cmd, idea/output subs, llm flag-first)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-usage-"));
+  const belt = (...args) => spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), ...args],
+    { encoding: "utf8", env: seamEnv(dir), timeout: 30000 });
+  try {
+    let r = belt("bogus-command");
+    assert.equal(r.status, 1, "unknown command must exit 1 (pre-round-6: 0)");
+    assert.match(r.stdout, /usage:/);
+    r = belt("idea", "bogus-sub");
+    assert.equal(r.status, 1); assert.match(r.stderr, /^usage: belt idea/);
+    r = belt("idea");
+    assert.equal(r.status, 1); assert.match(r.stderr, /^usage: belt idea/);
+    r = belt("output", "bogus-sub");
+    assert.equal(r.status, 1); assert.match(r.stderr, /^usage: belt output/);
+    // pre-fix: "--model" became the prompt → real LM Studio round-trip; the
+    // guard fires pre-network, so this case doubles as a no-network guarantee
+    r = belt("llm", "--model", "foo");
+    assert.equal(r.status, 1); assert.match(r.stderr, /prompt comes first/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt idea status without state is refused and does not mutate the store", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-istat-"));
+  try {
+    fs.writeFileSync(path.join(dir, "ideas.json"), JSON.stringify({
+      ideas: [{ id: "s1", title: "t", status: "new", linkedActions: [] }],
+    }));
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "status", "s1"],
+      { encoding: "utf8", env: seamEnv(dir), timeout: 30000 });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /usage: belt idea status <idea-id> <new-status>/);
+    const ideas = lib.readJson(path.join(dir, "ideas.json"), { ideas: [] }).ideas;
+    assert.equal(ideas[0].status, "new", "pre-fix: silently flipped to 'noted' and exited 0");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt idea build with flags in the id slot is refused (no detached self-dispatch)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-ibuild-"));
+  const belt = (...args) => spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), ...args],
+    { encoding: "utf8", env: seamEnv(dir), timeout: 30000 });
+  try {
+    for (const args of [["idea", "build", "--async"], ["idea", "build"], ["idea", "build", "--dry-run"]]) {
+      const r = belt(...args);
+      assert.equal(r.status, 1, args.join(" "));
+      assert.match(r.stderr, /usage: belt idea build <idea-id>/, args.join(" "));
+    }
+    // the guard must fire BEFORE dispatchBuild's mkdirSync — pre-fix,
+    // `idea build --async` (no id) re-dispatched itself detached forever
+    assert.ok(!fs.existsSync(path.join(dir, "logs")), "no store/logs may be created");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt idea export rejects flag-shaped dest (no ./--out pollution)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-iexp-"));
+  try {
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "export", "--out", "foo"],
+      { encoding: "utf8", env: seamEnv(dir), cwd: dir, timeout: 30000 });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /usage: belt idea export/);
+    assert.ok(!fs.existsSync(path.join(dir, "--out")), "pre-fix: wrote a literal ./--out file");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt top-level catch-all prints one clean line, no stack (EISDIR export dest)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-catch-"));
+  try {
+    const destDir = path.join(dir, "adir");
+    fs.mkdirSync(destDir);
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "export", destDir],
+      { encoding: "utf8", env: seamEnv(dir), cwd: dir, timeout: 30000 });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^belt idea: EISDIR/m);
+    assert.doesNotMatch(r.stderr, /^\s+at /m, "no stack dump — one clean error line");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt remember/memory accept --flag=value form (isolated store)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-feq-"));
+  const belt = (...args) => spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), ...args],
+    { encoding: "utf8", env: seamEnv(dir), timeout: 30000 });
+  try {
+    const r1 = belt("remember", "hi there", "--tool=shunt", "--kind=note");
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.match(r1.stdout, /remembered \[tool:shunt\] \[kind:note\]/);
+    const lines = fs.readFileSync(path.join(dir, "memory.jsonl"), "utf8").trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    const last = lines[lines.length - 1];
+    assert.equal(last.text, "hi there", "pre-fix: text was 'hi there --tool=shunt --kind=note'");
+    assert.equal(last.tool, "shunt");
+    assert.equal(last.kind, "note");
+    const r2 = belt("memory", "--tool=shunt", "--grep=there");
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.match(r2.stdout, /\[shunt\].*hi there/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt start --all / stop --all exit 1 on failures (seam fixtures, no real tools)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-all-"));
+  const toolsDir = path.join(dir, "tools");
+  let sleeper = null;
+  try {
+    fs.mkdirSync(toolsDir);
+    fs.writeFileSync(path.join(toolsDir, "ghost.tool.json"), JSON.stringify({
+      id: "ghost", name: "Ghost", path: path.join(dir, "no-such-dir"), kind: "service",
+      summary: "selftest only", run: { cmd: "node -e 0" }, // fails at the cwd check, before any spawn
+    }));
+    const env = seamEnv(dir, { L4E_TOOLS_DIR: toolsDir });
+    const belt = (...args) => spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), ...args],
+      { encoding: "utf8", env, timeout: 60000 });
+    const r1 = belt("start", "--all");
+    assert.equal(r1.status, 1, "all-failed start --all must exit 1 (pre-fix: 0)");
+    assert.match(r1.stdout, /ghost: path missing/);
+    // stop --all: live pid whose cmdline can't match the record → identity
+    // gate refuses the kill. Sleeper pid (NOT process.pid): if the CIM probe
+    // ever fails open, taskkill hits the throwaway sleeper, never the runner.
+    sleeper = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], { windowsHide: true, stdio: "ignore" });
+    fs.writeFileSync(path.join(dir, "runtime.json"), JSON.stringify({
+      running: { ghost: { pid: sleeper.pid, cmd: "__no_such_cmd__", startedAt: lib.nowIso() } },
+    }));
+    const r2 = belt("stop", "--all");
+    assert.equal(r2.status, 1, "refused stop must exit 1 (pre-fix: 0)");
+    assert.match(r2.stdout, /NOT killed/);
+    const rt = lib.readJson(path.join(dir, "runtime.json"), { running: {} });
+    assert.ok(!rt.running.ghost, "refused record must be cleared");
+  } finally {
+    if (sleeper) sleeper.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("services-toml --check flags hand-written content --write would drop", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-stoml-"));
+  const out = path.join(dir, "services.toml");
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    await runNode([script, "--write", "--out", out]);
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/);
+    const base = fs.readFileSync(out, "utf8");
+    const mutate = async (text) => {
+      fs.writeFileSync(out, text);
+      const chk = await runNode([script, "--check", "--out", out]);
+      return chk;
+    };
+    // (a) comment inside [services] — parseServices skips it, only droppableContent catches it
+    let chk = await mutate(base.replace("[services]\n", "[services]\n# LAN override: 192.168.1.5\n"));
+    assert.match(chk, /would be dropped by --write: # LAN override/);
+    // (b) preamble differing from the generated header
+    chk = await mutate(base.replace("# services.toml — APL inter-product service discovery", "# hand-tweaked"));
+    assert.match(chk, /would be dropped by --write: # hand-tweaked/);
+    // (c) foreign table
+    chk = await mutate(base + '[peers]\nlan = "http://x"\n');
+    assert.match(chk, /would be dropped by --write: \[peers\] lan = "http:\/\/x"/);
+    // (d) negative: a note contiguous with the [models] doc block is PRESERVED
+    chk = await mutate(base.replace(
+      "# Uncomment a key to pin; leave it commented to let discovery decide.",
+      "# Uncomment a key to pin; leave it commented to let discovery decide.\n# my model note"));
+    assert.match(chk, /IN SYNC/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("services-toml --write is idempotent; backups pid-suffixed; models doc survives", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-stid-"));
+  const out = path.join(dir, "services.toml");
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    await runNode([script, "--write", "--out", out]);
+    const first = fs.readFileSync(out, "utf8");
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/);
+    await runNode([script, "--write", "--out", out]);
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/, "re-write must stay in sync");
+    const files = fs.readdirSync(dir);
+    const baks = files.filter((f) => /^services\.toml\.bak-\d{14}-\d+$/.test(f));
+    assert.equal(baks.length, 1, `exactly one pid-suffixed backup, got: ${baks}`);
+    assert.equal(fs.readFileSync(path.join(dir, baks[0]), "utf8"), first, "backup holds the previous file");
+    assert.ok(!files.some((f) => f.includes(".tmp")), "no tmp residue");
+    const final = fs.readFileSync(out, "utf8");
+    assert.equal((final.match(/# ---- Fleet model-defaults table/g) || []).length, 1,
+      "banner must not stack across re-writes (pre-fix: separator + preserved block duplicated)");
+    // a custom note inside the preserved doc block survives a re-write
+    fs.writeFileSync(out, final.replace(
+      "# Uncomment a key to pin; leave it commented to let discovery decide.",
+      "# Uncomment a key to pin; leave it commented to let discovery decide.\n# custom note"));
+    await runNode([script, "--write", "--out", out]);
+    assert.match(fs.readFileSync(out, "utf8"), /# custom note/);
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("services-toml readExisting: unreadable target is not 'absent' (exit 2)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-sterr-"));
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    const asDir = path.join(dir, "target.toml"); // directory where a file is expected → EISDIR, not ENOENT
+    fs.mkdirSync(asDir);
+    let r = spawnSync(process.execPath, [script, "--check", "--out", asDir], { encoding: "utf8" });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /cannot read .*refusing to proceed/);
+    r = spawnSync(process.execPath, [script, "--write", "--out", asDir], { encoding: "utf8" });
+    assert.equal(r.status, 2);
+    assert.deepEqual(fs.readdirSync(asDir), [], "no backup/tmp may be created");
+    r = spawnSync(process.execPath, [script, "--check", "--out", path.join(dir, "missing.toml")], { encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /DRIFT: target file does not exist/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- round 8: header-comment tolerance, empty foreign table, expectedPid guard ----
+
+test("services-toml: trailing comments on table headers don't hide the table", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-sthdr-"));
+  const out = path.join(dir, "services.toml");
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    await runNode([script, "--write", "--out", out]);
+    const base = fs.readFileSync(out, "utf8");
+    // a pin under a commented [models] header is exactly the non-derivable data
+    // --write promises to preserve (pre-fix: header regex missed it, pin silently replaced)
+    fs.writeFileSync(out, base.replace("[models]\n", '[models] # operator pins\ndevelopment = "my-pinned-model"\n'));
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/);
+    await runNode([script, "--write", "--out", out]);
+    assert.match(fs.readFileSync(out, "utf8"), /development = "my-pinned-model"/, "--write must preserve the pin");
+    // commented [services] header must still parse (pre-fix: false DRIFT on every key)
+    fs.writeFileSync(out, base.replace("[services]\n", "[services] # generated\n"));
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("services-toml --check flags an empty foreign table", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-stempty-"));
+  const out = path.join(dir, "services.toml");
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    await runNode([script, "--write", "--out", out]);
+    fs.writeFileSync(out, fs.readFileSync(out, "utf8") + "\n[empty]\n");
+    assert.match(await runNode([script, "--check", "--out", out]), /would be dropped by --write: \[empty\]/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("dropRuntimeRecord(id, expectedPid) spares a record replaced mid-kill", () => {
+  const out = inStore("droprtpid", (dir) => fs.writeFileSync(path.join(dir, "runtime.json"),
+    JSON.stringify({ running: { t: { pid: 424242, cmd: "x" } } })), () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs";
+    import path from "node:path";
+    const rt = () => JSON.parse(fs.readFileSync(path.join(process.env.L4E_STORE_DIR, "runtime.json"), "utf8"));
+    lib.dropRuntimeRecord("t", 999999); // stale snapshot pid — record was replaced, keep it
+    const kept = rt().running?.t?.pid ?? null;
+    lib.dropRuntimeRecord("t", 424242); // matching pid — deletes
+    console.log(JSON.stringify({ kept, gone: rt().running?.t === undefined }));
+  `);
+  assert.equal(out.kept, 424242, "wrong expectedPid must not delete the record");
+  assert.ok(out.gone, "matching expectedPid deletes");
+});
+
+test("belt-add: decimal-only --port and port-collision warning (seam tools dir)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-badd-"));
+  try {
+    const proj = path.join(dir, "proj");
+    fs.mkdirSync(proj);
+    fs.writeFileSync(path.join(proj, "package.json"), JSON.stringify({ name: "t", scripts: { dev: "node i.js" } }));
+    const toolsDir = path.join(dir, "tools");
+    fs.mkdirSync(toolsDir);
+    fs.writeFileSync(path.join(toolsDir, "fixturetool.tool.json"), JSON.stringify({
+      id: "fixturetool", name: "Fixture", path: HUB, kind: "service", summary: "selftest", run: { port: 4242 },
+    }));
+    const env = seamEnv(dir, { L4E_TOOLS_DIR: toolsDir });
+    const add = (...a) => spawnSync(process.execPath, [path.join(HUB, "scripts", "belt-add.mjs"), proj, ...a],
+      { encoding: "utf8", env, timeout: 30000 });
+    let r = add("--port", "0x1a");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /decimal integer 1-65535, got "0x1a"/, "pre-fix: Number('0x1a')===26 accepted");
+    r = add("--port", " 42 ");
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"port": 42/, "surrounding spaces trim fine");
+    r = add("--port", "4242");
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /warn — port 4242 is already used by "fixturetool"/);
+    assert.ok(!fs.readdirSync(toolsDir).some((f) => f.startsWith("proj")), "dry run writes nothing");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -94,5 +94,5 @@ for (const issue of result.issues || []) {
   if (r.status >= 200 && r.status < 300) pushed++;
   else { failed++; console.error(`issue POST failed (${r.status}): ${issue.message}`); }
 }
-console.log(`\npushed to hub project "${project}": log=${log.status === 201 ? "ok" : log.status} new-issues=${pushed} (dupes skipped: ${(result.issues || []).length - pushed - failed})`);
-if (log.status !== 201 || failed) { console.error("push incomplete — see errors above"); process.exit(1); }
+console.log(`\npushed to hub project "${project}": log=${log.status >= 200 && log.status < 300 ? "ok" : log.status} new-issues=${pushed} (dupes skipped: ${(result.issues || []).length - pushed - failed})`);
+if (log.status < 200 || log.status > 299 || failed) { console.error("push incomplete — see errors above"); process.exit(1); }

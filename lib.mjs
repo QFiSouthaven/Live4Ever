@@ -64,7 +64,18 @@ export const writeJson = (p, obj) => {
   // would silently treat as empty (rename replaces atomically on one volume).
   const tmp = `${p}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, p);
+  // Windows: rename over a file another process holds open (dashboard/MCP
+  // polling the store) fails EPERM/EBUSY — retry briefly, then clean up tmp.
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(tmp, p); return; }
+    catch (e) {
+      if (attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(e.code)) {
+        try { fs.unlinkSync(tmp); } catch { /* tmp already gone */ }
+        throw e;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
 };
 export const nowIso = () => new Date().toISOString();
 
@@ -243,9 +254,14 @@ export async function startTool(id) {
  * would clobber records another process (dashboard/MCP/CLI, other tool) added
  * meanwhile. Re-reading narrows the lost-update window to milliseconds.
  */
-export function dropRuntimeRecord(id) {
+export function dropRuntimeRecord(id, expectedPid) {
   const rt = runtime();
-  if (!rt.running?.[id]) return;
+  const rec = rt.running?.[id];
+  if (!rec) return;
+  // If the record was replaced (tool restarted elsewhere) while our taskkill
+  // ran, the fresh record belongs to the NEW process — deleting it would
+  // orphan a live tool with no belt record.
+  if (expectedPid != null && rec.pid !== expectedPid) return;
   delete rt.running[id];
   saveRuntime(rt);
 }
@@ -256,13 +272,13 @@ export async function stopTool(id) {
   if (!rec) return { ok: false, message: `"${id}" not tracked as running by belt (may have been started elsewhere)` };
   if (!pidAlive(rec.pid)) {
     // already dead — the record is the only thing left to clean up
-    dropRuntimeRecord(id);
+    dropRuntimeRecord(id, rec.pid);
     return { ok: true, message: `${id}: pid ${rec.pid} already gone — record cleared` };
   }
   if (!pidMatchesRecord(rec)) {
     // pid is alive but runs a different program (recycled after the tool died) —
     // taskkill here would murder an innocent process; clear the record instead
-    dropRuntimeRecord(id);
+    dropRuntimeRecord(id, rec.pid);
     return { ok: false, message: `${id}: pid ${rec.pid} is alive but no longer matches the recorded command (pid recycled?) — NOT killed, record cleared` };
   }
   if (process.platform === "win32") {
@@ -273,7 +289,7 @@ export async function stopTool(id) {
     try { spawnSync("taskkill", ["/PID", String(rec.pid), "/T", "/F"], { timeout: 15000, windowsHide: true }); } catch { /* fall through to the pid check */ }
     if (pidAlive(rec.pid))
       return { ok: false, message: `taskkill could not terminate pid ${rec.pid} (still alive) — record kept; retry or kill it manually` };
-    dropRuntimeRecord(id);
+    dropRuntimeRecord(id, rec.pid);
     return { ok: true, message: `stopped ${id} (pid ${rec.pid})` };
   }
   try {
@@ -281,10 +297,10 @@ export async function stopTool(id) {
   } catch (e) {
     // ESRCH etc. on an already-gone group must not strand the record forever
     if (pidAlive(rec.pid)) return { ok: false, message: `failed to stop pid ${rec.pid}: ${e.message}` };
-    dropRuntimeRecord(id);
+    dropRuntimeRecord(id, rec.pid);
     return { ok: true, message: `${id}: pid ${rec.pid} already gone — record cleared` };
   }
-  dropRuntimeRecord(id);
+  dropRuntimeRecord(id, rec.pid);
   return { ok: true, message: `stopped ${id} (pid ${rec.pid})` };
 }
 
@@ -513,7 +529,7 @@ async function ollamaChat(prompt, { model, system, maxTokens } = {}) {
   const r = await httpRequest("POST", `${OLLAMA_BASE}/api/chat`, body, 60000);
   if (r.status === 0 || r.status >= 400) return null;
   const text = r.json?.message?.content;
-  if (text == null) return null;
+  if (text == null || text === "") return null; // empty answer = backend miss, let ladder continue
   return { ok: true, model: useModel, backend: "ollama", text };
 }
 
@@ -824,13 +840,19 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   const resp = r.json ?? r.text;
   let savedTo = null;
   if (resp && Array.isArray(resp.files) && resp.files.length) {
-    savedTo = path.join(OUTPUTS_DIR, id);
-    for (const f of resp.files) {
-      if (!f?.path || typeof f.content !== "string") continue;
-      const dest = path.join(savedTo, f.path);
-      if (!dest.startsWith(savedTo + path.sep)) continue; // path traversal guard
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, f.content, "utf8");
+    // ids can arrive from `belt idea import` of any file — keep the output
+    // store contained: word-char start (no "." / ".." / separators)
+    if (!/^[\w][\w.-]*$/.test(String(id)) || String(id) !== path.basename(String(id))) {
+      console.error(`warn: idea id ${JSON.stringify(id)} is not filesystem-safe — generated files not saved`);
+    } else {
+      savedTo = path.join(OUTPUTS_DIR, id);
+      for (const f of resp.files) {
+        if (!f?.path || typeof f.content !== "string") continue;
+        const dest = path.join(savedTo, f.path);
+        if (!dest.startsWith(savedTo + path.sep)) continue; // path traversal guard
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, f.content, "utf8");
+      }
     }
   }
   const success = resp && resp.status === "success";

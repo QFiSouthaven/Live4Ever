@@ -87,7 +87,7 @@ function parseServices(text) {
   let inServices = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (/^\[/.test(line)) { inServices = line === "[services]"; continue; }
+    if (/^\[/.test(line)) { inServices = /^\[services\](\s+#.*)?$/.test(line); continue; }
     if (!inServices || line === "" || line.startsWith("#")) continue;
     const m = line.match(/^([A-Za-z0-9_-]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/);
     if (m) values[m[1]] = m[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
@@ -104,7 +104,7 @@ function parseServices(text) {
 function extractModelsSection(text) {
   if (!text) return null;
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((l) => l.trim() === "[models]");
+  const start = lines.findIndex((l) => /^\[models\](\s+#.*)?$/.test(l.trim()));
   if (start === -1) return null;
   let docStart = start;
   if (docStart >= 2 && lines[docStart - 1].trim() === "" && lines[docStart - 2].trim().startsWith("#")) docStart--;
@@ -173,7 +173,13 @@ function droppableContent(existingText, newText) {
   for (const raw of existingText.split(/\r?\n/)) {
     const line = raw.trim();
     const m = line.match(/^\[([^\]]+)\]/);
-    if (m) { table = m[1]; continue; }
+    if (m) {
+      table = m[1];
+      // foreign table headers are droppable content too — an empty [peers]
+      // would otherwise vanish without a --check mention or --write warning
+      if (table !== "services" && table !== "models" && !keep.has(line)) dropped.push(line);
+      continue;
+    }
     if (!line) continue;
     const foreign = table !== null && table !== "services" && table !== "models";
     if ((foreign || line.startsWith("#")) && !keep.has(line)) dropped.push(foreign ? `[${table}] ${line}` : line);
