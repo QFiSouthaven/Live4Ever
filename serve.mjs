@@ -68,8 +68,16 @@ function buildState() {
       // build.response holds every generated file's full content (megabytes
       // after a few builds); the page only reads build.phase/startedAt/
       // verification.phase — strip the payload so the 5s refresh stays small.
-      ideas: loadIdeas().ideas.map((i) => (i.build && "response" in i.build
-        ? { ...i, build: { ...i.build, response: undefined } }
+      // savedTo/verification.folder are absolute paths the page never renders;
+      // any local process can GET /api/state, so keep them off the wire.
+      ideas: loadIdeas().ideas.map((i) => (i.build
+        ? {
+            ...i,
+            build: {
+              ...i.build, response: undefined, savedTo: undefined,
+              verification: i.build.verification ? { ...i.build.verification, folder: undefined } : i.build.verification,
+            },
+          }
         : i)),
       memory: memoryTail(15),
       outputs: listOutputs(),
@@ -183,8 +191,10 @@ async function handleApi(method, pathname, req) {
       // "building" only persists after a failed/incomplete attempt (buildIdea
       // writes status post-POST), so it means "retry me", not "in flight" —
       // allow rebuilds from it (matches CLI semantics; only "built" is final).
-      const dryRun = b.dryRun === true;
-      const verify = b.verify !== false; // compile-verify by default (opt out with verify:false)
+      // same bool()/notFalse() semantics the MCP server uses — string
+      // "true"/"false" must not silently mean the opposite on one entry point
+      const dryRun = b.dryRun === true || b.dryRun === "true";
+      const verify = !(b.verify === false || b.verify === "false"); // compile-verify by default (opt out: verify:false or "false")
       // A fresh live marker means a build is genuinely in flight (buildIdea
       // writes it synchronously at start) — don't stack a duplicate build on it.
       const bp = idea.build;

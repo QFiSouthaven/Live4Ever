@@ -56,7 +56,7 @@ const notFalse = (v) => !(v === false || v === "false"); // default-true flags
 
 const handlers = {
   belt_list: async () => await lib.listToolsStatus(),
-  belt_info: async ({ id }) => lib.findTool(id) ?? { error: `no tool "${id}"` },
+  belt_info: async ({ id }) => lib.findTool(need(id, "id")) ?? { error: `no tool "${id}"` },
   belt_start: async ({ id }) => await lib.startTool(need(id, "id")),
   belt_stop: async ({ id }) => await lib.stopTool(need(id, "id")),
   belt_status: async () => await lib.statusAll(),
@@ -65,19 +65,22 @@ const handlers = {
     const title = need(a.title, "title");
     if (a.complexity != null && !["low", "med", "high"].includes(a.complexity))
       return { error: `complexity must be low|med|high, got "${a.complexity}"` };
-    return lib.addIdea({ ...a, title });
+    // non-string mvp/eta/notes persist verbatim (objects → "[object Object]"
+    // in build prompts) — mirror serve.mjs's String() coercion
+    const str = (v) => (v == null ? undefined : String(v));
+    return lib.addIdea({ ...a, title, mvp: str(a.mvp), eta: str(a.eta), notes: str(a.notes) });
   },
   idea_list: async () => lib.loadIdeas().ideas,
-  idea_link: async ({ id, tool, action }) => lib.linkIdea(need(id, "id"), need(tool, "tool"), action) ?? { error: `no idea "${id}"` },
+  idea_link: async ({ id, tool, action }) => lib.linkIdea(need(id, "id"), need(tool, "tool"), typeof action === "string" ? action : undefined) ?? { error: `no idea "${id}"` },
   idea_status: async ({ id, status }) => {
     // same enum the dashboard enforces — a typo'd status strands the idea
     // (unknown pill, no build button) with no HTTP path left to fix it
     const OK = ["new", "noted", "building", "built", "dropped"];
-    need(id, "id");
+    const cleanId = need(id, "id"); // use the trimmed value, not the raw arg
     if (!OK.includes(String(status))) return { error: `status must be one of: ${OK.join(", ")}` };
-    return lib.setIdeaStatus(id, status) ?? { error: `no idea "${id}"` };
+    return lib.setIdeaStatus(cleanId, status) ?? { error: `no idea "${cleanId}"` };
   },
-  remember: async ({ text, tool, kind }) => lib.remember(need(text, "text"), "mcp", { tool: tool || null, kind: kind || null }),
+  remember: async ({ text, tool, kind }) => lib.remember(need(text, "text"), "mcp", { tool: tool ? String(tool) : null, kind: kind ? String(kind) : null }),
   memory_tail: async ({ n }) => lib.memoryTail(n),
   output_save: async ({ name, content }) => {
     need(name, "name");
@@ -123,7 +126,7 @@ const handlers = {
     if (port) args.push("--port", String(port));
     if (bool(write)) args.push("--write");
     const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 60000 });
-    return { exitCode: r.status, written: !!write && r.status === 0, draft: r.stdout, errors: (r.stderr || "").slice(0, 500) };
+    return { exitCode: r.status, written: bool(write) && r.status === 0, draft: r.stdout, errors: (r.stderr || "").slice(0, 500) };
   },
 };
 
@@ -169,7 +172,9 @@ async function dispatch(req) {
     case "tools/call": {
       if (!isRequest) return; // a tools/call notification must not execute-and-respond
       const name = params?.name;
-      const fn = handlers[name];
+      // own-property only: handlers["constructor"] would otherwise resolve to
+      // Object() and answer a bogus success (same guard belt.mjs dispatch has)
+      const fn = Object.hasOwn(handlers, name) ? handlers[name] : null;
       if (!fn) return replyErr(id, -32602, `unknown tool: ${name}`);
       try {
         const result = await fn(params?.arguments || {});
