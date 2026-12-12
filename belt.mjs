@@ -168,12 +168,22 @@ const commands = {
       if (!args[1]) { console.error("usage: belt idea build <idea-id> [--dry-run] [--async] [--no-verify]"); process.exitCode = 1; return; }
       const dryRun = args.includes("--dry-run");
       const noVerify = args.includes("--no-verify");
+      // same live-marker guard the dashboard enforces — two terminals (or CLI +
+      // dashboard) must not run concurrent builds of one idea and interleave
+      // marker writes (last writer wins on contradictory evidence)
+      const cur = lib.loadIdeas().ideas.find((x) => x.id === args[1]);
+      const bp = cur?.build;
+      if (!dryRun && bp && ["generating", "verifying", "executing"].includes(bp.phase)
+        && Date.now() - Date.parse(bp.startedAt || 0) < 45 * 60 * 1000) {
+        console.error(`a build is already in flight (${bp.phase}, started ${bp.startedAt}) — if that build crashed, reset with: belt idea status ${args[1]} new`);
+        process.exitCode = 1; return;
+      }
       if (args.includes("--async") && !dryRun) {
         const pid = dispatchBuild(args[1], noVerify ? ["--no-verify"] : []);
         console.log(`build dispatched (pid ${pid}) — watch: belt idea show ${args[1]} | type: belt logs build-${args[1]} 100`);
         return;
       }
-      if (!dryRun) console.log(`handing to drive-app-builder (full local build${noVerify ? "" : " + compile verification"} — minutes; Ctrl+C aborts, idea stays unchanged)…`);
+      if (!dryRun) console.log(`handing to drive-app-builder (full local build${noVerify ? "" : " + compile verification"} — minutes; Ctrl+C leaves a stale marker — clear with: belt idea status ${args[1]} new)…`);
       const r = await lib.buildIdea(args[1], { dryRun, verify: !noVerify, onLog: (m) => console.log(m) });
       if (!r.ok) { console.error(r.message); process.exitCode = 1; return; }
       if (r.dryRun && r.via === "linkedActions") {
@@ -205,7 +215,7 @@ const commands = {
         if (!i || typeof i.id !== "string") { skipped++; continue; }
         if (typeof i.title !== "string") i.title = "";
         if (!i.status) i.status = "new";
-        if (!have.has(i.id)) { store.ideas.push(i); added++; }
+        if (!have.has(i.id)) { store.ideas.push(i); added++; have.add(i.id); } // in-file dupes too
       }
       lib.writeJson(lib.IDEAS_FILE, store);
       console.log(`imported ${added} new idea(s) (${incoming.ideas.length - added - skipped} already present${skipped ? `, ${skipped} skipped: missing id` : ""})`);
@@ -278,7 +288,8 @@ const commands = {
       // Query strings/paths can carry Windows-invalid chars (?, *, ", |…) —
       // they must not reach writeFileSync via saveOutput.
       const name = rawName.replace(/[<>:"|?*\\/]/g, "-");
-      console.log("saved -> " + lib.saveOutput(name, typeof r.body === "string" ? r.body : JSON.stringify(r.body, null, 2)));
+      try { console.log("saved -> " + lib.saveOutput(name, typeof r.body === "string" ? r.body : JSON.stringify(r.body, null, 2))); }
+      catch (e) { console.error(`could not save: ${e.message}`); process.exitCode = 1; }
     }
     if (r.status >= 400) process.exitCode = 1;
   },
@@ -319,13 +330,17 @@ const commands = {
       if (!args[1]) { console.error("usage: belt output save <name> [source-file]"); process.exitCode = 1; return; }
       let content = args.slice(2).join(" ") + "\n";
       if (args[2] && fs.existsSync(args[2])) content = fs.readFileSync(args[2], "utf8");
-      console.log("saved -> " + lib.saveOutput(args[1], content));
+      try { console.log("saved -> " + lib.saveOutput(args[1], content)); }
+      catch (e) { console.error(`could not save: ${e.message}`); process.exitCode = 1; }
     } else if (sub === "list") {
       const files = lib.listOutputs();
       if (!files.length) { console.log("no outputs yet"); return; }
       for (const f of files) console.log("  " + f);
     } else if (sub === "copy") {
-      const src = path.join(lib.OUTPUTS_DIR, args[1] || "");
+      if (!args[1]) { console.error("usage: belt output copy <name>"); process.exitCode = 1; return; }
+      // same containment guard saveOutput enforces — don't be a path oracle
+      const src = path.resolve(lib.OUTPUTS_DIR, args[1]);
+      if (!src.startsWith(lib.OUTPUTS_DIR + path.sep)) { console.error("output name escapes the store"); process.exitCode = 1; return; }
       if (!fs.existsSync(src)) { console.error("no such output"); process.exitCode = 1; return; }
       console.log(src);
     } else console.log("usage: belt output save|list|copy ...");
@@ -390,6 +405,7 @@ const commands = {
       ...(fs.existsSync(path.join(lib.STORE, "test-results.json"))
         ? (() => {
             const tr = lib.readJson(path.join(lib.STORE, "test-results.json"));
+            if (!tr?.results) return [`## Tool suites (last run unreadable — rerun: belt test --all)`, ``];
             return [`## Tool suites (last run ${tr.at})`, ...tr.results.map((r) => `- ${r.ok ? "✅" : "❌"} ${r.id}: ${r.tail}`), ``];
           })()
         : []),

@@ -57,7 +57,13 @@ const handlers = {
   idea_add: async (a) => lib.addIdea(a),
   idea_list: async () => lib.loadIdeas().ideas,
   idea_link: async ({ id, tool, action }) => lib.linkIdea(id, tool, action) ?? { error: `no idea "${id}"` },
-  idea_status: async ({ id, status }) => lib.setIdeaStatus(id, status) ?? { error: `no idea "${id}"` },
+  idea_status: async ({ id, status }) => {
+    // same enum the dashboard enforces — a typo'd status strands the idea
+    // (unknown pill, no build button) with no HTTP path left to fix it
+    const OK = ["new", "noted", "building", "built", "dropped"];
+    if (!OK.includes(String(status))) return { error: `status must be one of: ${OK.join(", ")}` };
+    return lib.setIdeaStatus(id, status) ?? { error: `no idea "${id}"` };
+  },
   remember: async ({ text, tool, kind }) => lib.remember(text, "mcp", { tool: tool || null, kind: kind || null }),
   memory_tail: async ({ n }) => lib.memoryTail(n || 20),
   output_save: async ({ name, content }) => ({ saved: lib.saveOutput(name, content) }),
@@ -104,6 +110,8 @@ const handlers = {
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
+// client vanished mid-write: EPIPE on stdout must exit cleanly, not crash unhandled
+process.stdout.on("error", () => process.exit(0));
 function reply(id, result) { send({ jsonrpc: "2.0", id, result }); }
 function replyErr(id, code, message) { send({ jsonrpc: "2.0", id, error: { code, message } }); }
 
@@ -130,6 +138,7 @@ async function dispatch(req) {
       return;
     case "notifications/initialized":
     case "notifications/cancelled":
+      if (isRequest) return replyErr(id, -32600, "notification method must not carry an id");
       return; // notifications need no response
     case "ping":
       if (isRequest) reply(id, {});
@@ -162,7 +171,7 @@ rl.on("line", (line) => {
   let msg;
   try { msg = JSON.parse(line); }
   catch { replyErr(null, -32700, "parse error"); return; }
-  if (msg === null || typeof msg !== "object") { replyErr(null, -32600, "invalid request"); return; }
+  if (msg === null || typeof msg !== "object" || Array.isArray(msg)) { replyErr(null, -32600, "invalid request"); return; }
   handle(msg).catch((e) => replyErr(msg.id ?? null, -32603, e.message));
 });
 rl.on("close", () => { stdinClosed = true; maybeExit(); });

@@ -78,6 +78,10 @@ export function httpCheck(url, timeoutMs = 1500) {
   return new Promise((resolve) => {
     if (!url) return resolve({ ok: false, detail: "no url" });
     const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      // headers arrived, so the check's answer is already decided — but a reset
+      // mid-body would emit an unhandled 'error' on the response stream and
+      // crash the process; swallow it (resolve above already won).
+      res.on("error", () => {});
       res.resume();
       resolve({ ok: res.statusCode < 500, detail: `HTTP ${res.statusCode}` });
     });
@@ -148,6 +152,17 @@ export async function startTool(id) {
   }
   child.unref();
   const rt = runtime();
+  // re-check right before the save: two simultaneous starts (dashboard + CLI)
+  // both pass the guard above; the loser reaps its duplicate instead of
+  // orphaning the winner's tracked pid
+  const rival = rt.running?.[t.id];
+  if (rival?.pid && rival.pid !== child.pid && pidAlive(rival.pid)) {
+    try {
+      if (process.platform === "win32") spawn(`taskkill /PID ${child.pid} /T /F`, { shell: true, stdio: "ignore" });
+      else process.kill(-child.pid, "SIGTERM");
+    } catch { /* already gone */ }
+    return { ok: true, message: `${id}: already starting/running (pid ${rival.pid}) — duplicate spawn reaped` };
+  }
   rt.running[t.id] = { pid: child.pid, startedAt: nowIso(), cmd: t.run.cmd, cwd, logPath };
   saveRuntime(rt);
   return { ok: true, message: `launched ${id} pid ${child.pid} (${t.run.cmd})`, pid: child.pid, open: t.run.open || null, logPath };
@@ -293,6 +308,9 @@ export function httpRequest(method, url, body, timeoutMs = 30000) {
         let data = "";
         res.setEncoding("utf8");
         res.on("data", (c) => { data += c; });
+        // server died mid-body: keep the never-throws contract instead of an
+        // uncaught ECONNRESET on the response stream (would kill the MCP server)
+        res.on("error", (e) => resolve({ status: 0, error: e.code || e.message, json: null, text: "" }));
         res.on("end", () => {
           let json = null;
           try { json = JSON.parse(data); } catch { /* not JSON — raw text kept */ }
@@ -501,6 +519,10 @@ export function setIdeaStatus(id, status) {
   const i = store.ideas.find((x) => x.id === id);
   if (!i) return null;
   i.status = status;
+  // Manual reset to new/noted is the documented crash-recovery path — drop the
+  // live build marker so the dashboard's in-flight guard and progress pill
+  // stop treating a crashed build as running for the full 45-min window.
+  if ((status === "new" || status === "noted") && i.build && i.build.phase) delete i.build.phase;
   i.updatedAt = nowIso();
   writeJson(IDEAS_FILE, store);
   return i;
@@ -591,8 +613,14 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
     idea.build = { startedAt: nowIso(), via: "linkedActions", phase: "executing" };
     idea.updatedAt = nowIso();
     saveIdea();
+    try {
     const results = [];
     for (const a of actions) {
+      // heartbeat the marker between actions: each REST action can burn the
+      // full 10-min restCall budget, and the dashboard's freshness window
+      // must reflect liveness, not just when the build started.
+      idea.build.startedAt = nowIso();
+      saveIdea();
       const t = findTool(a.tool);
       if (!t) { results.push({ tool: a.tool, action: a.action, ok: false, message: "tool not registered in belt" }); continue; }
       const isRest = String(a.action).startsWith("/");
@@ -612,6 +640,15 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
     remember(`${id} "${idea.title}" → linkedActions ${results.filter((r) => r.ok).length}/${results.length} ok — idea ${idea.status}`,
       "belt", { kind: "build-outcome" });
     return { ok: allOk, message: `${id} → ${results.length} linked action(s): ${allOk ? (allExecuted ? "all executed" : "ok, manual actions pending") : "some failed"} — idea status: ${idea.status}`, results };
+    } catch (e) {
+      // a throw after the marker (store rename EPERM, remember() failure…) must
+      // not leave a fresh "executing" marker behind and die unhandled
+      idea.status = "building";
+      idea.build = { startedAt: idea.build?.startedAt || nowIso(), via: "linkedActions", phase: "failed", error: `crashed: ${e.message || e}`, failedAt: nowIso() };
+      idea.updatedAt = nowIso();
+      try { saveIdea(); } catch { /* store unwritable — still report */ }
+      return { ok: false, message: `linkedActions build crashed: ${e.message || e}` };
+    }
   }
 
   // --- default path: drive-app-builder ---
@@ -624,7 +661,7 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   const failBuild = (message) => {
     idea.build = { ...idea.build, phase: "failed", error: message, failedAt: nowIso() };
     idea.updatedAt = nowIso();
-    saveIdea();
+    try { saveIdea(); } catch { /* store unwritable — still report the failure */ }
     return { ok: false, message };
   };
   // Live progress marker for the dashboard (idea.build.phase: generating →
@@ -634,6 +671,7 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   idea.build = { startedAt: nowIso(), builder: "drive-app-builder", phase: "generating" };
   idea.updatedAt = nowIso();
   saveIdea();
+  try {
   const up = await ensureUp("drive-app-builder");
   if (!up.ok) return failBuild(`builder could not start: ${up.message}`);
   const r = await httpRequest("POST", url, { prompt }, 600000);
@@ -692,6 +730,12 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
     message: `${id} → drive-app-builder: ${resp?.status ?? "?"}${savedTo ? `, ${resp.files.length} files saved to ${savedTo}` : ""}${vNote} — idea status: ${idea.status}`,
     savedTo, verification, response: resp,
   };
+  } catch (e) {
+    // anything that throws after the marker (illegal builder file path →
+    // EINVAL on write, store rename EPERM, …) retires the marker as failed
+    // instead of dying unhandled and wedging the idea for 45 min
+    return failBuild(`build crashed: ${e.message || e}`);
+  }
 }
 
 /**
@@ -768,8 +812,12 @@ export function memoryTail(n = 20, { tool = null } = {}) {
 export function saveOutput(name, content) {
   fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
   const dest = path.resolve(OUTPUTS_DIR, String(name));
-  if (dest !== OUTPUTS_DIR && !dest.startsWith(OUTPUTS_DIR + path.sep))
+  if (dest === OUTPUTS_DIR || !dest.startsWith(OUTPUTS_DIR + path.sep))
     throw new Error(`output name escapes the store: ${name}`);
+  // Windows reserves these names with OR without an extension (con.txt is as
+  // unopenable as con) — fail loudly instead of creating unopenable ghosts
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(path.basename(dest)))
+    throw new Error(`output name is a Windows reserved device: ${name}`);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   if (content != null) fs.writeFileSync(dest, content, "utf8");
   return dest;

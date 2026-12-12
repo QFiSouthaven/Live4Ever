@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -271,7 +272,269 @@ test("memoryTail tool filter runs before slice (cleaned up)", () => {
   }
 });
 
+// ---- hardening regressions (2026-12-11 rounds 1+2) ----
+
+test("httpRequest rejects non-token methods before touching the network", async () => {
+  // a path typed where METHOD was expected (MSYS mangling) must not reach
+  // http.request (which throws synchronously) — never-throws contract
+  for (const m of ["GET /x", "GET;rm", "", "g3t", "POST /a b"]) {
+    const r = await lib.httpRequest(m, "http://127.0.0.1:1/");
+    assert.equal(r.status, 0, `method ${JSON.stringify(m)} must be rejected`);
+    assert.match(String(r.error), /^bad method/);
+  }
+  const bad = await lib.httpRequest("nope", "not a url");
+  assert.match(String(bad.error), /^bad url/, "url is validated first");
+});
+
+test("httpRequest survives a server that dies mid-body", async () => {
+  // headers arrive, then the socket resets: the response stream's 'error'
+  // must resolve {status:0} — unhandled it would crash the MCP server
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "content-length": "1000" });
+    res.write("partial");
+    res.socket.destroy();
+  });
+  try {
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const r = await lib.httpRequest("GET", `http://127.0.0.1:${server.address().port}/`);
+    assert.equal(r.status, 0, `expected transport error, got status ${r.status}`);
+    assert.ok(r.error, "error field must explain the reset");
+  } finally {
+    await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
+  }
+});
+
+test("writeJson is atomic tmp+rename; readJson warns on corrupt store", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
+  try {
+    const p = path.join(dir, "a", "b.json");
+    lib.writeJson(p, { hello: "world" });
+    assert.deepEqual(lib.readJson(p, null), { hello: "world" });
+    assert.ok(fs.readFileSync(p, "utf8").endsWith("\n"));
+    assert.deepEqual(fs.readdirSync(path.dirname(p)), ["b.json"], "no tmp residue");
+    fs.writeFileSync(p, "{corrupt");
+    const errs = [];
+    const realErr = console.error;
+    console.error = (...a) => errs.push(a.join(" "));
+    try {
+      assert.deepEqual(lib.readJson(p, { fb: true }), { fb: true });
+      assert.ok(errs.some((e) => e.includes("b.json") && e.includes("not readable JSON")), "corrupt store must warn with its path");
+      errs.length = 0;
+      assert.deepEqual(lib.readJson(path.join(dir, "missing.json"), { fb: 1 }), { fb: 1 });
+      assert.equal(errs.length, 0, "missing file must not warn");
+    } finally { console.error = realErr; }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("saveOutput blocks traversal and reserved names, allows nested dirs (cleaned up)", () => {
+  try {
+    assert.ok(fs.existsSync(lib.saveOutput("__selftest__/deep/note.txt", "x")), "nested mkdir");
+    assert.ok(fs.existsSync(lib.saveOutput("__selftest__/a/../ok.txt", "y")), "in-store .. allowed");
+    for (const badName of ["../evil-__selftest__", "..\\..\\evil", "/", ".", "..", "NUL", "com1", "con.txt"])
+      assert.throws(() => lib.saveOutput(badName, "x"), /escapes the store|reserved device/, `must block ${JSON.stringify(badName)}`);
+    assert.ok(!fs.existsSync(path.join(lib.OUTPUTS_DIR, "..", "evil-__selftest__")), "nothing written outside the store");
+  } finally { fs.rmSync(path.join(lib.OUTPUTS_DIR, "__selftest__"), { recursive: true, force: true }); }
+});
+
+test("addIdea suffixes ids on same-millisecond collision (cleaned up)", () => {
+  const snapshot = JSON.stringify(lib.loadIdeas());
+  const realNow = Date.now;
+  try {
+    const FIXED = 1234567890000;
+    Date.now = () => FIXED;
+    const base = "idea-" + FIXED.toString(36);
+    assert.equal(lib.addIdea({ title: "__selftest__ a" }).id, base);
+    assert.equal(lib.addIdea({ title: "__selftest__ b" }).id, base + "-2");
+    assert.equal(lib.addIdea({ title: "__selftest__ c" }).id, base + "-3");
+  } finally {
+    Date.now = realNow;
+    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+  }
+});
+
+test("setIdeaStatus to new/noted retires a stale live build marker (cleaned up)", () => {
+  // documented crash-recovery path: without this the dashboard 409s rebuilds
+  // for the full 45-min marker window even though nothing is running
+  const snapshot = JSON.stringify(lib.loadIdeas());
+  try {
+    const idea = lib.addIdea({ title: "__selftest__ marker" });
+    lib.writeJson(lib.IDEAS_FILE, { ideas: lib.loadIdeas().ideas.map((i) => i.id === idea.id
+      ? { ...i, status: "building", build: { startedAt: lib.nowIso(), phase: "generating" } } : i) });
+    const r = lib.setIdeaStatus(idea.id, "new");
+    assert.equal(r.status, "new");
+    assert.equal(r.build?.phase, undefined, "manual reset must clear the live phase");
+  } finally {
+    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+  }
+});
+
+test("startTool refuses to double-spawn a tracked live pid", async () => {
+  const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-spawn.tool.json");
+  const rtSnapshot = fs.readFileSync(lib.RUNTIME_FILE, "utf8");
+  try {
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      id: "__selftest__-spawn", name: "Selftest Spawn", path: HUB, kind: "service",
+      summary: "selftest only", run: { cmd: 'node -e "setTimeout(()=>{},30000)"' },
+    }));
+    const rt = lib.runtime();
+    rt.running = rt.running || {};
+    rt.running["__selftest__-spawn"] = { pid: process.pid, startedAt: lib.nowIso(), cmd: "selftest", cwd: HUB, logPath: "x" };
+    lib.saveRuntime(rt);
+    const r = await lib.startTool("__selftest__-spawn");
+    assert.equal(r.ok, true);
+    assert.match(r.message, /already starting\/running \(pid/);
+    assert.equal(lib.runtime().running["__selftest__-spawn"].pid, process.pid, "runtime record untouched");
+  } finally {
+    fs.rmSync(manifestPath, { force: true });
+    fs.writeFileSync(lib.RUNTIME_FILE, rtSnapshot);
+  }
+});
+
+test("buildIdea linkedActions: live marker, merge-only writes, retired on finish (cleaned up)", async () => {
+  const snapshot = JSON.stringify(lib.loadIdeas());
+  const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-la.tool.json");
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ echo: true }));
+    });
+  });
+  try {
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      id: "__selftest__-la", name: "Selftest LA", path: HUB, kind: "service",
+      summary: "selftest only", run: { port },
+    }));
+    const idea = lib.addIdea({ title: "__selftest__ la build" });
+    lib.linkIdea(idea.id, "__selftest__-la", "/echo");
+    const p = lib.buildIdea(idea.id);
+    // the executing marker must be in the store before the first await resolves
+    const mid = lib.loadIdeas().ideas.find((i) => i.id === idea.id);
+    assert.equal(mid.build?.phase, "executing", "live marker must exist before first await");
+    const other = lib.addIdea({ title: "__selftest__ concurrent" });
+    const r = await p;
+    assert.equal(r.ok, true, r.message);
+    const after = lib.loadIdeas().ideas.find((i) => i.id === idea.id);
+    assert.equal(after.status, "built");
+    assert.equal(after.build.phase, undefined, "marker retired on completion");
+    assert.equal(after.build.results.length, 1);
+    assert.ok(after.build.results[0].ok && after.build.results[0].executed);
+    assert.ok(lib.loadIdeas().ideas.some((i) => i.id === other.id), "concurrent addIdea must survive merge-only writes");
+  } finally {
+    await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
+    fs.rmSync(manifestPath, { force: true });
+    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+    const lines = fs.readFileSync(lib.MEMORY_FILE, "utf8").split(/\r?\n/).filter((l) => l && !l.includes("__selftest__"));
+    fs.writeFileSync(lib.MEMORY_FILE, lines.join("\n") + "\n");
+    try {
+      const p0 = lib.readJson(lib.P0_MEMORY);
+      if (p0?.activityLog) {
+        p0.activityLog = p0.activityLog.filter((e) => !String(e.text || "").includes("__selftest__"));
+        lib.writeJson(lib.P0_MEMORY, p0);
+      }
+    } catch { /* E: absent */ }
+  }
+});
+
+test("belt idea build refuses while a live build marker is fresh (cleaned up)", () => {
+  const snapshot = JSON.stringify(lib.loadIdeas());
+  try {
+    const idea = lib.addIdea({ title: "__selftest__ guard" });
+    lib.writeJson(lib.IDEAS_FILE, { ideas: lib.loadIdeas().ideas.map((i) => i.id === idea.id
+      ? { ...i, build: { startedAt: lib.nowIso(), phase: "generating" } } : i) });
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "build", idea.id], { encoding: "utf8" });
+    assert.equal(r.status, 1, `expected refusal, got exit ${r.status}: ${r.stdout}`);
+    assert.match(r.stderr, /already in flight/);
+    assert.match(r.stderr, /belt idea status .+ new/, "must say how to recover");
+  } finally {
+    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+  }
+});
+
+test("belt dispatches only own commands (prototype keys print usage)", () => {
+  for (const cmd of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), cmd], { encoding: "utf8" });
+    assert.doesNotMatch(r.stderr, /TypeError|is not a function/, `${cmd} crashed: ${r.stderr}`);
+    assert.match(r.stdout + r.stderr, /belt/, `${cmd} should reach usage output`);
+  }
+});
+
+test("belt idea import validates entries and dedupes within the file (cleaned up)", () => {
+  const snapshot = JSON.stringify(lib.loadIdeas());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
+  const tmp = path.join(dir, "imp.json");
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ ideas: [
+      { id: "__selftest__-imp1", title: "ok" },
+      { title: "no id" },
+      { id: 42, title: "num id" },
+      { id: "__selftest__-imp1", title: "in-file dupe" },
+      { id: "__selftest__-imp2", title: 123 },
+    ] }));
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "import", tmp], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /imported 2 new/);
+    assert.match(r.stdout, /2 skipped/);
+    const ids = lib.loadIdeas().ideas.filter((i) => String(i.id).startsWith("__selftest__-imp"));
+    assert.equal(ids.length, 2, "in-file duplicate must not create a second entry");
+    assert.equal(ids.find((i) => i.id === "__selftest__-imp1").title, "ok");
+    assert.equal(ids.find((i) => i.id === "__selftest__-imp2").title, "");
+    assert.equal(ids.find((i) => i.id === "__selftest__-imp2").status, "new");
+  } finally {
+    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("MCP framing: non-object/array lines error; id-carrying notification errors; notifications ignored", async () => {
+  const raw = [
+    JSON.stringify("just a string"),
+    JSON.stringify(123),
+    JSON.stringify([{ jsonrpc: "2.0", id: 9, method: "ping" }]), // batch → rejected, never silently swallowed
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "selftest", version: "1" } } }),
+    JSON.stringify({ jsonrpc: "2.0", id: 7, method: "notifications/initialized" }), // must not hang
+    JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "belt_list", arguments: {} } }), // notification: no response
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+  ];
+  const msgs = await mcpRawSession(raw, [1, 2, 7]);
+  assert.equal(msgs.find((m) => m.id === 1).result.serverInfo.name, "live4ever-belt");
+  assert.equal(msgs.find((m) => m.id === 2).result && msgs.find((m) => m.id === 2).error, undefined, "ping must succeed");
+  const n7 = msgs.find((m) => m.id === 7);
+  assert.equal(n7.error.code, -32600, "notification method with an id must error, not hang");
+  assert.ok(!msgs.some((m) => m.id === 9), "batch must not be dispatched as a request");
+  assert.equal(msgs.filter((m) => m.id === null && m.error?.code === -32600).length, 3, "string/number/array each get one -32600");
+  assert.ok(!msgs.some((m) => m.result?.content), "tools/call notification must not execute-and-respond");
+});
+
 // ---- helpers ----
+
+function mcpRawSession(lines, expectIds) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(HUB, "mcp", "belt-mcp.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+    let buf = "";
+    const responses = [];
+    const done = setTimeout(() => { child.kill(); reject(new Error("MCP raw session timeout: " + buf.slice(0, 300))); }, 20000);
+    child.stdout.on("data", (c) => {
+      buf += c.toString();
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) { try { responses.push(JSON.parse(line)); } catch { /* ignore noise */ } }
+      }
+      if (expectIds.every((id) => responses.some((r) => r.id === id))) {
+        clearTimeout(done);
+        child.stdin.end();
+        child.on("close", () => resolve(responses));
+      }
+    });
+    child.stderr.on("data", (c) => process.stderr.write(c));
+    child.on("error", reject);
+    for (const l of lines) child.stdin.write(l + "\n");
+  });
+}
 
 function mcpSession(messages) {
   return new Promise((resolve, reject) => {

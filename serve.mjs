@@ -22,6 +22,7 @@ import http from "node:http";
 import {
   loadTools, listToolsStatus, statusAll, loadIdeas, memoryTail, listOutputs,
   startTool, stopTool, startAll, stopAll, doctorAll, addIdea, setIdeaStatus, remember, buildIdea, doWish, nowIso,
+  runtime, pidAlive,
 } from "./lib.mjs";
 
 const HOST = "127.0.0.1";
@@ -44,12 +45,15 @@ function buildState() {
       t.detail = d ? d.detail : null;
       t.canRun = canRun.get(t.id) === true;
     }
-    // doctorAll is a pre-start check: "port already in use" is only an issue for
-    // tools that are NOT running — a running tool owns its port. Don't render
-    // healthy-running tools as broken in the dashboard's Doctor panel.
-    const running = new Set(tools.filter((t) => t.running).map((t) => t.id));
+    // "port already in use" is only benign when the BELT owns the port (live
+    // tracked pid). A foreign squatter on a tool's port must stay visible even
+    // though portOpen also makes the tool look "running" — filtering on that
+    // would hide every port conflict, since the issue only fires when the port
+    // is open.
+    const rt = runtime().running || {};
+    const beltOwned = new Set(Object.entries(rt).filter(([, r]) => r?.pid && pidAlive(r.pid)).map(([id]) => id));
     const doctorView = doctor.map((d) => {
-      if (!running.has(d.id)) return d;
+      if (!beltOwned.has(d.id)) return d;
       const issues = d.issues.filter((i) => !/already in use/.test(i));
       return { ...d, issues, ok: issues.length === 0 };
     });
@@ -75,6 +79,8 @@ function buildState() {
 
 const bad = (message) => ({ status: 400, body: { ok: false, message } });
 const IDEA_STATUSES = ["new", "noted", "building", "built", "dropped"];
+const POST_ROUTES = new Set(["/api/start", "/api/stop", "/api/start-all", "/api/stop-all",
+  "/api/idea", "/api/idea-status", "/api/idea-build", "/api/do", "/api/remember"]);
 const log = (...a) => console.log(new Date().toISOString(), "-", ...a);
 
 function readJsonBody(req) {
@@ -85,6 +91,7 @@ function readJsonBody(req) {
       size += c.length;
       if (size > MAX_BODY) {
         reject(Object.assign(new Error("body too large (max 64 KB)"), { status: 413 }));
+        req.resume(); // drain the rest — don't leave the socket stalled on an unread body
         return;
       }
       chunks.push(c);
@@ -104,6 +111,9 @@ function readJsonBody(req) {
 async function handleApi(method, pathname, req) {
   if (method === "GET" && pathname === "/api/state")
     return { status: 200, body: await buildState() };
+  // route first, then method: GET /api/typo is a 404, not a misleading 405
+  if (!POST_ROUTES.has(pathname))
+    return { status: 404, body: { ok: false, message: "unknown endpoint" } };
   if (method !== "POST")
     return { status: 405, body: { ok: false, message: "method not allowed" } };
 
