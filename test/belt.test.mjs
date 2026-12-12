@@ -3,6 +3,10 @@
  * (the bare `node --test test/` dir arg fails on this setup — use the file path)
  * Covers: manifest integrity, idea store round-trip, MCP server handshake,
  * services-toml generator, memory log, hardening regressions. Zero dependencies.
+ * RULE: don't run while an idea-build is in flight (dashboard or CLI) — its
+ * merge-writes to ideas.json land after snapshot/restore tests clean up.
+ * New tests should prefer the L4E_TOOLS_DIR/L4E_STORE_DIR seams (child
+ * processes against temp dirs) over snapshot/restore of the real stores.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -27,11 +31,17 @@ test("every manifest parses and has required fields", () => {
 });
 
 test("manifest paths exist on disk", () => {
-  // E: may be absent on other machines (memory-hub degrades gracefully —
-  // CLAUDE.md etiquette #6), so skip paths on drives that aren't mounted
-  const drivePresent = (p) => /^[A-Za-z]:[\\/]/.test(p) ? fs.existsSync(p.slice(0, 3)) : true;
+  // sibling repos and E: may be absent on other machines (CLAUDE.md etiquette
+  // #6) — skip a path when its two-segment root (drive, or UNC host\share) is
+  // missing entirely; a present root with a missing path is still a hard fail
+  const rootOf = (p) => {
+    if (/^[A-Za-z]:[\\/]/.test(p)) return p.split(/[\\/]/).slice(0, 2).join("\\");
+    if (p.startsWith("\\\\")) return "\\\\" + p.split(/[\\/]/).filter(Boolean).slice(0, 2).join("\\");
+    return null; // relative — always checkable
+  };
   for (const t of lib.loadTools()) {
-    if (!drivePresent(t.path)) continue;
+    const root = rootOf(t.path);
+    if (root && !fs.existsSync(root)) continue;
     assert.ok(fs.existsSync(t.path), `${t.id}: path missing ${t.path}`);
   }
 });
@@ -42,18 +52,19 @@ test("run.port is numeric when present", () => {
 });
 
 test("idea store round-trip (cleaned up)", () => {
-  const before = lib.loadIdeas().ideas.length;
-  const idea = lib.addIdea({ title: "__selftest__", complexity: "low", mvp: "x", eta: "1m" });
-  assert.ok(idea.id.startsWith("idea-"));
-  lib.linkIdea(idea.id, "selftest-tool", "noop");
-  lib.setIdeaStatus(idea.id, "dropped");
-  const mid = lib.loadIdeas().ideas;
-  const found = mid.find((i) => i.id === idea.id);
-  assert.equal(found.status, "dropped");
-  assert.equal(found.linkedActions[0].tool, "selftest-tool");
-  // cleanup: rewrite without the test idea
-  lib.writeJson(lib.IDEAS_FILE, { ideas: mid.filter((i) => i.id !== idea.id) });
-  assert.equal(lib.loadIdeas().ideas.length, before);
+  const snapshot = JSON.stringify(lib.loadIdeas());
+  try {
+    const idea = lib.addIdea({ title: "__selftest__", complexity: "low", mvp: "x", eta: "1m" });
+    assert.ok(idea.id.startsWith("idea-"));
+    lib.linkIdea(idea.id, "selftest-tool", "noop");
+    lib.setIdeaStatus(idea.id, "dropped");
+    const found = lib.loadIdeas().ideas.find((i) => i.id === idea.id);
+    assert.equal(found.status, "dropped");
+    assert.equal(found.linkedActions[0].tool, "selftest-tool");
+  } finally {
+    // snapshot/restore even on assertion failure — no __selftest__ residue
+    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+  }
 });
 
 test("ideaNext picks lowest-complexity new idea", () => {
@@ -134,7 +145,8 @@ test("backupHub snapshots core state (cleaned up)", () => {
     assert.ok(!fs.existsSync(path.join(dest, "store", "logs")), "logs excluded");
     assert.ok(copied.length >= 5, "reasonable include list");
   } finally {
-    fs.rmSync(dest, { recursive: true, force: true });
+    try { fs.rmSync(dest, { recursive: true, force: true }); }
+    catch { /* AV/indexer EBUSY — leftover backups/belt-* dir is harmless */ }
   }
 });
 
@@ -347,7 +359,10 @@ test("saveOutput blocks traversal and reserved names, allows nested dirs (cleane
     for (const badName of ["../evil-__selftest__", "..\\..\\evil", "/", ".", "..", "NUL", "com1", "con.txt"])
       assert.throws(() => lib.saveOutput(badName, "x"), /escapes the store|reserved device/, `must block ${JSON.stringify(badName)}`);
     assert.ok(!fs.existsSync(path.join(lib.OUTPUTS_DIR, "..", "evil-__selftest__")), "nothing written outside the store");
-  } finally { fs.rmSync(path.join(lib.OUTPUTS_DIR, "__selftest__"), { recursive: true, force: true }); }
+  } finally {
+    fs.rmSync(path.join(lib.OUTPUTS_DIR, "__selftest__"), { recursive: true, force: true });
+    fs.rmSync(path.join(lib.OUTPUTS_DIR, "..", "evil-__selftest__"), { recursive: true, force: true }); // guard-regression residue
+  }
 });
 
 test("addIdea suffixes ids on same-millisecond collision (isolated store)", () => {
@@ -418,6 +433,7 @@ test("startTool refuses to double-spawn a tracked live pid", async () => {
 test("buildIdea linkedActions: live marker, merge-only writes, retired on finish (cleaned up)", async () => {
   const snapshot = JSON.stringify(lib.loadIdeas());
   const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-la.tool.json");
+  let p = null; // buildIdea promise — declared outside try so finally can drain it
   const server = http.createServer((req, res) => {
     req.resume();
     req.on("end", () => {
@@ -434,7 +450,8 @@ test("buildIdea linkedActions: live marker, merge-only writes, retired on finish
     }));
     const idea = lib.addIdea({ title: "__selftest__ la build" });
     lib.linkIdea(idea.id, "__selftest__-la", "/echo");
-    const p = lib.buildIdea(idea.id);
+    p = lib.buildIdea(idea.id);
+    p.catch(() => {}); // if a sync assert below throws, the rejection isn't unhandled
     // the executing marker must be in the store before the first await resolves
     const mid = lib.loadIdeas().ideas.find((i) => i.id === idea.id);
     assert.equal(mid.build?.phase, "executing", "live marker must exist before first await");
@@ -448,6 +465,7 @@ test("buildIdea linkedActions: live marker, merge-only writes, retired on finish
     assert.ok(after.build.results[0].ok && after.build.results[0].executed);
     assert.ok(lib.loadIdeas().ideas.some((i) => i.id === other.id), "concurrent addIdea must survive merge-only writes");
   } finally {
+    if (p) { try { await p; } catch { /* assertions already failed — drain so its saveIdea lands before restore */ } }
     await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
     fs.rmSync(manifestPath, { force: true });
     fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
@@ -465,16 +483,20 @@ test("buildIdea linkedActions: live marker, merge-only writes, retired on finish
 
 test("belt idea build refuses while a live build marker is fresh (cleaned up)", () => {
   const snapshot = JSON.stringify(lib.loadIdeas());
+  const rtSnapshot = fs.readFileSync(lib.RUNTIME_FILE, "utf8");
   try {
     const idea = lib.addIdea({ title: "__selftest__ guard" });
     lib.writeJson(lib.IDEAS_FILE, { ideas: lib.loadIdeas().ideas.map((i) => i.id === idea.id
       ? { ...i, build: { startedAt: lib.nowIso(), phase: "generating" } } : i) });
-    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "build", idea.id], { encoding: "utf8" });
+    // timeout: if the guard regresses the child would start a REAL builder —
+    // cap it and restore runtime.json in case it got that far
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "build", idea.id], { encoding: "utf8", timeout: 30000 });
     assert.equal(r.status, 1, `expected refusal, got exit ${r.status}: ${r.stdout}`);
     assert.match(r.stderr, /already in flight/);
     assert.match(r.stderr, /belt idea status .+ new/, "must say how to recover");
   } finally {
     fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+    fs.writeFileSync(lib.RUNTIME_FILE, rtSnapshot);
   }
 });
 
@@ -525,7 +547,8 @@ test("MCP framing: non-object/array lines error; id-carrying notification errors
   ];
   const msgs = await mcpRawSession(raw, [1, 2, 7]);
   assert.equal(msgs.find((m) => m.id === 1).result.serverInfo.name, "live4ever-belt");
-  assert.equal(msgs.find((m) => m.id === 2).result && msgs.find((m) => m.id === 2).error, undefined, "ping must succeed");
+  const ping = msgs.find((m) => m.id === 2);
+  assert.ok(ping && ping.result && ping.error === undefined, "ping must succeed with a result and no error");
   const n7 = msgs.find((m) => m.id === 7);
   assert.equal(n7.error.code, -32600, "notification method with an id must error, not hang");
   assert.ok(!msgs.some((m) => m.id === 9), "batch must not be dispatched as a request");
