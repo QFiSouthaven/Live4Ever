@@ -10,6 +10,7 @@
  *   belt llm "prompt" [--model name] [--system "..."] [--max-tokens N]
  *   belt idea add "title" [--complexity X] [--mvp "..."] [--eta X] [--notes "..."]
  *   belt idea list | next | show <id> | link <id> <tool> <action> | status <id> <state>
+ *   belt idea build <id> [--dry-run] [--async] [--no-verify] | export [file] | import <file>
  *   belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
  *   belt output save <name> [file] | list | copy <name>
  *   belt json
@@ -94,6 +95,12 @@ const commands = {
       // already launching it) — the old manual loop only waited on our own start
       const s = await lib.ensureUp(id, { timeoutMs: 60000 });
       if (!s.ok) { console.error(`${s.message} — opening anyway`); process.exitCode = 1; }
+      else {
+        // ensureUp reports ok for a tracked live pid that hasn't bound its port
+        // yet — poll before opening so the browser doesn't land on refused
+        for (let i = 0; i < 60 && !(await lib.portOpen(t.run.port)); i++) await new Promise((r) => setTimeout(r, 1000));
+        if (!(await lib.portOpen(t.run.port))) { console.error(`${id} is running but :${t.run.port} never opened — opening anyway`); process.exitCode = 1; }
+      }
     }
     spawn(`start "" "${url}"`, { shell: true, stdio: "ignore", windowsHide: true });
     console.log(`opened ${url}`);
@@ -217,27 +224,32 @@ const commands = {
       try { incoming = JSON.parse(fs.readFileSync(args[1], "utf8")); }
       catch { console.error(`${args[1]} is not valid JSON`); process.exitCode = 1; return; }
       if (!Array.isArray(incoming.ideas)) { console.error("file has no ideas[] array"); process.exitCode = 1; return; }
-      const store = lib.loadIdeas();
-      const have = new Set(store.ideas.map((i) => i.id));
-      let added = 0, skipped = 0;
-      for (const i of incoming.ideas) {
-        // Entries without a string id brick `belt idea list` (pad(i.id)) and
-        // make linkIdea/setIdeaStatus find() the wrong idea — refuse them.
-        if (!i || typeof i.id !== "string") { skipped++; continue; }
-        if (typeof i.title !== "string") i.title = "";
-        // a non-string/unknown status bricks `idea list` (padEnd), and an
-        // imported build marker (esp. future startedAt) wedges the in-flight
-        // guard forever — import is idea content, not live build state
-        if (typeof i.status !== "string" || !["new", "noted", "building", "built", "dropped"].includes(i.status)) i.status = "new";
-        // the build marker is stripped below, so "building" would strand the
-        // idea in a state with no live build behind it
-        if (i.status === "building") i.status = "new";
-        // a non-array linkedActions crashes linkIdea (push is not a function)
-        if (!Array.isArray(i.linkedActions)) i.linkedActions = [];
-        delete i.build;
-        if (!have.has(i.id)) { store.ideas.push(i); added++; have.add(i.id); } // in-file dupes too
-      }
-      lib.writeJson(lib.IDEAS_FILE, store);
+      // RMW under the same cross-process lock addIdea uses — a concurrent
+      // `belt idea add` mid-import would otherwise be silently clobbered
+      const { added, skipped } = lib.withIdeasLock(() => {
+        const store = lib.loadIdeas();
+        const have = new Set(store.ideas.map((i) => i.id));
+        let added = 0, skipped = 0;
+        for (const i of incoming.ideas) {
+          // Entries without a string id brick `belt idea list` (pad(i.id)) and
+          // make linkIdea/setIdeaStatus find() the wrong idea — refuse them.
+          if (!i || typeof i.id !== "string") { skipped++; continue; }
+          if (typeof i.title !== "string") i.title = "";
+          // a non-string/unknown status bricks `idea list` (padEnd), and an
+          // imported build marker (esp. future startedAt) wedges the in-flight
+          // guard forever — import is idea content, not live build state
+          if (typeof i.status !== "string" || !["new", "noted", "building", "built", "dropped"].includes(i.status)) i.status = "new";
+          // the build marker is stripped below, so "building" would strand the
+          // idea in a state with no live build behind it
+          if (i.status === "building") i.status = "new";
+          // a non-array linkedActions crashes linkIdea (push is not a function)
+          if (!Array.isArray(i.linkedActions)) i.linkedActions = [];
+          delete i.build;
+          if (!have.has(i.id)) { store.ideas.push(i); added++; have.add(i.id); } // in-file dupes too
+        }
+        lib.writeJson(lib.IDEAS_FILE, store);
+        return { added, skipped };
+      });
       console.log(`imported ${added} new idea(s) (${incoming.ideas.length - added - skipped} already present${skipped ? `, ${skipped} skipped: missing id` : ""})`);
     } else if (sub === "status") {
       if (!args[2]) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
@@ -502,7 +514,7 @@ usage:
   belt do "what I want" [--dry-run] [--no-llm] [--no-build]  :: wish -> route -> idea + detached build (app-builder) or call hint
   belt llm "prompt" [--model name] [--system "..."] [--max-tokens N]
   belt idea add "title" [--complexity X] [--mvp "..."] [--eta X]
-  belt idea list | next | show <id> | link <id> <tool> <action> | status <id> <state> | build <id> [--dry-run] [--async] [--no-verify]
+  belt idea list | next | show <id> | link <id> <tool> <action> | status <id> <state> | build <id> [--dry-run] [--async] [--no-verify] | export [file] | import <file>
   belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
   belt output save <name> [file] | list | copy <name>
   belt add <path> [--id slug] [--port N] [--write]  :: draft a manifest for a new project

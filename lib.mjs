@@ -70,9 +70,11 @@ export async function tailLog(id, n = 40) {
 // temp file so the mirror path is testable without E: (and never touches it)
 export const P0_MEMORY = process.env.L4E_P0_MEMORY ? path.resolve(process.env.L4E_P0_MEMORY) : "E:\\P0\\memory.json"; // Root Memory Hub (may be absent)
 
+// honor the LLM seams so seam'd tests/serve instances never probe the real
+// backends (defaults are byte-identical to the old hardcoded urls)
 export const BACKENDS = [
-  { id: "lmstudio", label: "LM Studio", url: "http://127.0.0.1:1234/v1/models" },
-  { id: "ollama", label: "Ollama", url: "http://127.0.0.1:11434/api/tags" },
+  { id: "lmstudio", label: "LM Studio", url: `${LMSTUDIO_BASE}/v1/models` },
+  { id: "ollama", label: "Ollama", url: `${OLLAMA_BASE}/api/tags` },
 ];
 
 export const readJson = (p, fallback = null) => {
@@ -107,17 +109,35 @@ export const nowIso = () => new Date().toISOString();
 
 // ------------------------------------------------------------------ tools
 
+const dupWarned = new Set(); // loadTools runs constantly — warn once per id per process
+const badManifestWarned = new Set();
 export function loadTools() {
   if (!fs.existsSync(TOOLS_DIR)) return [];
-  return fs.readdirSync(TOOLS_DIR)
+  const tools = fs.readdirSync(TOOLS_DIR)
     .filter((f) => f.endsWith(".tool.json"))
     .map((f) => {
       const t = readJson(path.join(TOOLS_DIR, f));
-      if (t) t.__file = f;
+      // a manifest that parses but isn't a plain object (bare string/array file)
+      // threw on t.__file or a later path.resolve(t.path) and bricked every
+      // status/list/serve call — drop it loudly, once per file
+      if (!t || typeof t !== "object" || Array.isArray(t)) {
+        if (t !== null && !badManifestWarned.has(f)) { badManifestWarned.add(f); console.error(`warn: ${f} is not a JSON object — skipped`); }
+        return null;
+      }
+      t.__file = f;
       return t;
     })
     .filter(Boolean)
     .sort((a, b) => (a.id || "").localeCompare(b.id || ""));
+  // duplicate ids silently shadow (findTool returns the first) — say so once
+  const first = new Map();
+  for (const t of tools) {
+    if (!t.id) continue;
+    if (first.has(t.id)) {
+      if (!dupWarned.has(t.id)) { dupWarned.add(t.id); console.error(`warn: duplicate tool id "${t.id}" (${first.get(t.id)} and ${t.__file}) — first wins for findTool`); }
+    } else first.set(t.id, t.__file);
+  }
+  return tools;
 }
 
 export const findTool = (id) => loadTools().find((t) => t.id === id) || null;
@@ -125,14 +145,21 @@ export const findTool = (id) => loadTools().find((t) => t.id === id) || null;
 export function httpCheck(url, timeoutMs = 1500) {
   return new Promise((resolve) => {
     if (!url) return resolve({ ok: false, detail: "no url" });
-    const req = http.get(url, { timeout: timeoutMs }, (res) => {
-      // headers arrived, so the check's answer is already decided — but a reset
-      // mid-body would emit an unhandled 'error' on the response stream and
-      // crash the process; swallow it (resolve above already won).
-      res.on("error", () => {});
-      res.resume();
-      resolve({ ok: res.statusCode < 500, detail: `HTTP ${res.statusCode}` });
-    });
+    let req;
+    try {
+      req = http.get(url, { timeout: timeoutMs }, (res) => {
+        // headers arrived, so the check's answer is already decided — but a reset
+        // mid-body would emit an unhandled 'error' on the response stream and
+        // crash the process; swallow it (resolve above already won).
+        res.on("error", () => {});
+        res.resume();
+        resolve({ ok: res.statusCode < 500, detail: `HTTP ${res.statusCode}` });
+      });
+    } catch (e) {
+      // schemeless health URL ("example.com/health") threw ERR_INVALID_URL
+      // and bricked status/report — a bad URL is just a failed check
+      return resolve({ ok: false, detail: `invalid health url: ${e.message}` });
+    }
     req.on("error", (e) => resolve({ ok: false, detail: e.code || e.message }));
     req.on("timeout", () => { req.destroy(); resolve({ ok: false, detail: "timeout" }); });
   });
@@ -140,6 +167,9 @@ export function httpCheck(url, timeoutMs = 1500) {
 
 export function portOpen(port, host = "127.0.0.1", timeoutMs = 700) {
   return new Promise((resolve) => {
+    // a manifest typo (port 70000) made createConnection throw RangeError and
+    // bricked status/list/doctor/serve — an out-of-range port is simply closed
+    if (!(Number.isInteger(port) && port > 0 && port < 65536)) return resolve(false);
     const sock = createConnection({ port, host }, () => { sock.destroy(); resolve(true); });
     sock.on("error", () => resolve(false));
     sock.setTimeout(timeoutMs, () => { sock.destroy(); resolve(false); });
@@ -243,7 +273,7 @@ export async function startTool(id) {
     const rt0 = runtime();
     if (rt0.running?.[id]?.pid === prior.pid) { delete rt0.running[id]; saveRuntime(rt0); }
   }
-  const cwd = path.resolve(HUB, t.path, t.run.cwd || ".");
+  const cwd = path.resolve(HUB, t.path || ".", t.run.cwd || "."); // path optional in hand-written manifests
   if (!fs.existsSync(cwd)) return { ok: false, message: `path missing: ${cwd}` };
   fs.mkdirSync(LOGS_DIR, { recursive: true });
   const logPath = toolLogPath(id);
@@ -467,7 +497,7 @@ export async function doctorAll() {
   const results = [];
   for (const t of loadTools()) {
     const issues = [];
-    const toolPath = path.resolve(HUB, t.path); // same HUB-relative resolution startTool uses
+    const toolPath = path.resolve(HUB, t.path || "."); // same HUB-relative resolution startTool uses
     if (!fs.existsSync(toolPath)) issues.push(`path missing: ${toolPath}`);
     if (t.requires?.node_modules && !fs.existsSync(path.join(toolPath, "node_modules")))
       issues.push("node_modules missing — run npm install there");
@@ -581,10 +611,12 @@ export async function restCall(id, method = "GET", urlPath = "/", body = null, {
 }
 
 /** Ollama fallback chat. Returns { ok, model, backend, text } or null when Ollama can't serve. */
-async function ollamaChat(prompt, { model, system, maxTokens } = {}) {
+async function ollamaChat(prompt, { model, system, maxTokens, timeoutMs = 60000 } = {}) {
   const tags = await httpRequest("GET", `${OLLAMA_BASE}/api/tags`, null, 3000);
-  if (tags.status === 0 || tags.status >= 400 || !tags.json?.models?.length) return null;
-  const names = tags.json.models.map((m) => m.name);
+  // a garbage /api/tags payload (models:"oops") must not crash the ladder
+  if (tags.status === 0 || tags.status >= 400 || !Array.isArray(tags.json?.models) || !tags.json.models.length) return null;
+  const names = tags.json.models.map((m) => m?.name).filter(Boolean);
+  if (!names.length) return null;
   // NEVER POST a model Ollama doesn't have: Ollama auto-PULLS unknown names
   // (multi-GB download) — model management on this machine is operator-only
   if (model && !names.includes(model)) return null;
@@ -594,7 +626,7 @@ async function ollamaChat(prompt, { model, system, maxTokens } = {}) {
   messages.push({ role: "user", content: String(prompt) });
   const body = { model: useModel, messages, stream: false };
   if (maxTokens) body.options = { num_predict: Number(maxTokens) };
-  const r = await httpRequest("POST", `${OLLAMA_BASE}/api/chat`, body, 60000);
+  const r = await httpRequest("POST", `${OLLAMA_BASE}/api/chat`, body, timeoutMs);
   if (r.status === 0 || r.status >= 400) return null;
   const text = r.json?.message?.content;
   if (text == null || text === "") return null; // empty answer = backend miss, let ladder continue
@@ -608,10 +640,13 @@ async function ollamaChat(prompt, { model, system, maxTokens } = {}) {
  */
 export async function llmChat(prompt, { model, system, maxTokens } = {}) {
   let lmError = null;
+  // overall ladder deadline: two wedged-but-listening backends used to burn
+  // ~4 min (5s probe + 3×60s + 3s + 60s) and serve /api/do inherited it
+  const deadline = Date.now() + 90000;
   const models = await httpRequest("GET", `${LMSTUDIO_BASE}/v1/models`, null, 5000);
   if (models.status === 0)
     lmError = `LM Studio not responding at ${LMSTUDIO_BASE} (${models.error === "timeout" ? "timeout" : models.error})`;
-  else if (models.status >= 400 || !models.json?.data?.length)
+  else if (models.status >= 400 || !Array.isArray(models.json?.data) || !models.json.data.length)
     lmError = `LM Studio reports no loaded models (HTTP ${models.status})`;
   else {
     // Small ladder: reasoning models can burn the whole budget on hidden thinking
@@ -619,9 +654,12 @@ export async function llmChat(prompt, { model, system, maxTokens } = {}) {
     // An explicit model must actually be loaded: LM Studio answers ANY model
     // name from its loaded set (a typo silently gets another model's answer),
     // and Ollama auto-pulls unknown names — model management is operator-only.
-    const loaded = models.json.data.map((m) => m.id);
+    // a garbage /v1/models payload (data:"oops", entries without id) used to
+    // crash the ladder — filter to real ids; empty list falls to Ollama
+    const loaded = models.json.data.map((m) => m?.id).filter(Boolean);
     let candidates;
-    if (model && !loaded.includes(model)) {
+    if (!loaded.length) { lmError = `LM Studio /v1/models listed no usable model ids (HTTP ${models.status})`; candidates = []; }
+    else if (model && !loaded.includes(model)) {
       lmError = `model "${model}" is not loaded in LM Studio (loaded: ${loaded.join(", ") || "none"})`;
       candidates = []; // skip the ladder; ollamaChat applies the same guard
     } else candidates = model ? [model] : loaded.slice(0, 3);
@@ -629,9 +667,11 @@ export async function llmChat(prompt, { model, system, maxTokens } = {}) {
     if (system) messages.push({ role: "system", content: String(system) });
     messages.push({ role: "user", content: String(prompt) });
     for (const useModel of candidates) {
+      const left = deadline - Date.now();
+      if (left <= 0) { lmError = "LLM ladder budget (90s) exhausted — backends too slow"; break; }
       const body = { model: useModel, messages, stream: false };
       if (maxTokens) body.max_tokens = Number(maxTokens);
-      const r = await httpRequest("POST", `${LMSTUDIO_BASE}/v1/chat/completions`, body, 60000);
+      const r = await httpRequest("POST", `${LMSTUDIO_BASE}/v1/chat/completions`, body, Math.min(60000, left));
       if (r.status === 0) { lmError = `LM Studio request failed: ${r.error}`; continue; }
       if (r.status >= 400) { lmError = `LM Studio returned HTTP ${r.status}: ${(r.text || "").slice(0, 400)}`; continue; }
       const ch = r.json?.choices?.[0];
@@ -644,7 +684,7 @@ export async function llmChat(prompt, { model, system, maxTokens } = {}) {
       return { ok: true, model: useModel, backend: "lmstudio", text };
     }
   }
-  const o = await ollamaChat(prompt, { model, system, maxTokens });
+  const o = await ollamaChat(prompt, { model, system, maxTokens, timeoutMs: Math.max(5000, Math.min(60000, deadline - Date.now())) });
   if (o) return o;
   return { ok: false, message: `${lmError} — and Ollama (:11434) could not serve either (start one, or load a model)` };
 }
@@ -710,7 +750,15 @@ export async function routeWish(wish, { useLlm = true, tools = loadTools() } = {
 // -------------------------------------------------------------- idea store
 
 export function loadIdeas() {
-  const store = readJson(IDEAS_FILE, { ideas: [] });
+  let store = null;
+  try {
+    store = JSON.parse(fs.readFileSync(IDEAS_FILE, "utf8"));
+  } catch (e) {
+    if (e.code === "ENOENT") return { ideas: [] }; // first run — nothing to load
+    // unparseable-but-present falls through to quarantine BELOW: readJson's
+    // fallback used to pass the shape check untouched, and the next addIdea
+    // silently overwrote the recoverable file
+  }
   // a valid-JSON-but-mis-shaped file ({} or []) makes every consumer crash
   // (.ideas.length/.some/.map) — quarantine it like runtime() does so the
   // idea pipeline and dashboard recover instead of wedging on a TypeError
@@ -740,10 +788,20 @@ export function loadIdeas() {
 // this — the clobberer's own write contains its own id, so its verify always
 // passes. mkdir is atomic across processes; a lock left by a crashed holder is
 // stolen after 5s so the store never wedges.
-function withIdeasLock(fn) {
+export function withIdeasLock(fn) {
   const lock = IDEAS_FILE + ".lock";
+  // ownership token: a stealer (holder stalled past the stale window) replaces
+  // it, so each holder's finally only ever deletes ITS OWN lock — never one a
+  // stealer now owns (that cascade let a third writer in beside the holder)
+  const token = `${process.pid}-${Math.random().toString(36).slice(2)}`;
+  let acquired = false;
   for (let attempt = 0; attempt < 200; attempt++) {
-    try { fs.mkdirSync(lock); break; }
+    try {
+      fs.mkdirSync(lock);
+      try { fs.writeFileSync(path.join(lock, "token"), token); } catch { }
+      acquired = true;
+      break;
+    }
     catch (e) {
       if (e.code !== "EEXIST") break; // store unwritable — proceed, writeJson fails loudly
       try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { recursive: true, force: true }); } catch { }
@@ -751,7 +809,15 @@ function withIdeasLock(fn) {
     }
   }
   try { return fn(); }
-  finally { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { } }
+  // only delete a lock we actually created AND still own — the 5s-timeout path
+  // runs degraded-but-unlocked and must NOT rmSync the real holder's lock
+  finally {
+    if (acquired) {
+      try {
+        if (fs.readFileSync(path.join(lock, "token"), "utf8") === token) fs.rmSync(lock, { recursive: true, force: true });
+      } catch { }
+    }
+  }
 }
 
 export function addIdea({ title, notes, complexity, mvp, eta }) {

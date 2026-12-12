@@ -141,14 +141,14 @@ async function handleApi(method, pathname, req) {
   const b = await readJsonBody(req);
   switch (pathname) {
     case "/api/start": {
-      if (!b.id) return bad("missing id");
-      const r = await startTool(String(b.id));
+      if (typeof b.id !== "string" || !b.id) return bad("missing id");
+      const r = await startTool(b.id);
       log(`POST /api/start ${b.id} -> ${r.message}`);
       return { status: r.ok ? 200 : 400, body: r };
     }
     case "/api/stop": {
-      if (!b.id) return bad("missing id");
-      const r = await stopTool(String(b.id));
+      if (typeof b.id !== "string" || !b.id) return bad("missing id");
+      const r = await stopTool(b.id);
       log(`POST /api/stop ${b.id} -> ${r.message}`);
       return { status: r.ok ? 200 : 400, body: r };
     }
@@ -163,20 +163,21 @@ async function handleApi(method, pathname, req) {
       return { status: 200, body: { ok: true, results } };
     }
     case "/api/idea": {
-      if (!b.title || !String(b.title).trim()) return bad("missing title");
+      if (typeof b.title !== "string" || !b.title.trim()) return bad("missing title");
       const idea = addIdea({
-        title: String(b.title).trim(),
+        title: b.title.trim(),
         // coerce types: a JSON body could carry objects/arrays where strings
-        // belong, and they would persist into ideas.json forever
+        // belong, and they would persist into ideas.json forever — objects
+        // stringify to "[object Object]", so drop non-primitives outright
         complexity: ["low", "med", "high"].includes(b.complexity) ? b.complexity : undefined,
-        mvp: b.mvp == null ? undefined : String(b.mvp),
-        eta: b.eta == null ? undefined : String(b.eta),
+        mvp: typeof b.mvp === "string" || typeof b.mvp === "number" ? String(b.mvp) : undefined,
+        eta: typeof b.eta === "string" || typeof b.eta === "number" ? String(b.eta) : undefined,
       });
       log(`POST /api/idea -> ${idea.id}: ${idea.title}`);
       return { status: 201, body: { ok: true, idea } };
     }
     case "/api/idea-status": {
-      if (!b.id || !b.status) return bad("missing id or status");
+      if (typeof b.id !== "string" || !b.id || typeof b.status !== "string" || !b.status) return bad("missing id or status");
       if (!IDEA_STATUSES.includes(String(b.status))) return bad(`status must be one of: ${IDEA_STATUSES.join(", ")}`);
       const idea = setIdeaStatus(String(b.id), String(b.status));
       if (!idea) return { status: 404, body: { ok: false, message: `no idea with id "${b.id}"` } };
@@ -256,7 +257,13 @@ const server = http.createServer(async (req, res) => {
   try { pathname = new URL(req.url, "http://127.0.0.1").pathname; } catch { /* keep "/" */ }
   try {
     if (req.method === "GET" && pathname === "/") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        // dashboard is a top-level page only — framed it could be clickjacked
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "frame-ancestors 'none'",
+      });
       return res.end(PAGE);
     }
     if (pathname === "/favicon.ico") { res.writeHead(204); return res.end(); }
@@ -269,6 +276,10 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, e.status || 500, { ok: false, message: e.message || "server error" });
   }
 });
+
+// a stalled client (half-sent bodies, slow-loris) would otherwise pin sockets
+// open forever on this single-threaded dashboard; Node's 300 s default is lax
+server.requestTimeout = 30000;
 
 server.on("error", (e) => {
   if (e.code === "EADDRINUSE") {

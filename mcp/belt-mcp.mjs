@@ -199,16 +199,17 @@ let stdinBuf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   stdinBuf += chunk;
-  if (stdinBuf.length > 16 * 1024 * 1024) {
-    console.error("mcp: >16 MB received without a newline — dropping buffer");
-    stdinBuf = "";
-    return;
-  }
   let i;
   while ((i = stdinBuf.indexOf("\n")) >= 0) {
     const line = stdinBuf.slice(0, i).trim();
     stdinBuf = stdinBuf.slice(i + 1);
     if (line) handleLine(line);
+  }
+  // cap the residual PARTIAL line only — a legitimate large request arriving in
+  // chunks must not be nuked just because the buffer crossed 16 MB mid-stream
+  if (stdinBuf.length > 16 * 1024 * 1024) {
+    console.error("mcp: >16 MB received without a newline — dropping partial input");
+    stdinBuf = "";
   }
 });
 process.stdin.on("end", () => { stdinClosed = true; maybeExit(); });

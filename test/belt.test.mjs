@@ -1771,3 +1771,184 @@ test("buildIdea dry-run does not require the builder registered", () => {
   assert.equal(out.ok, true, "dry-run must not fail just because drive-app-builder is unregistered");
   assert.equal(out.target, null, "no POST target when the builder is unregistered");
 });
+
+test("portOpen/httpCheck survive invalid manifest values", async () => {
+  // a manifest typo (port 70000 / schemeless health) used to throw RangeError /
+  // ERR_INVALID_URL and brick status/list/doctor/report/serve for every tool
+  assert.equal(await lib.portOpen(70000, "127.0.0.1", 50), false, "out-of-range port is closed, not a RangeError");
+  assert.equal(await lib.portOpen("8765", "127.0.0.1", 50), false, "non-integer port is closed, not a throw");
+  const r = await lib.httpCheck("example.com/health", 200);
+  assert.equal(r.ok, false, "schemeless health url fails the check, never throws");
+  assert.match(r.detail, /invalid health url/);
+});
+
+test("llmChat/ollamaChat survive garbage /v1/models payloads", async () => {
+  let postedModel = "NO-POST";
+  const lm = http.createServer((req, res) => {
+    if (req.url === "/v1/models") return res.end(JSON.stringify({ data: "oops" })); // truthy .length, no .map
+    req.on("data", (c) => { try { postedModel = JSON.parse(c).model; } catch { } });
+    req.on("end", () => res.end(JSON.stringify({ choices: [{ message: { content: "x" } }] })));
+  });
+  const oll = http.createServer((req, res) => {
+    if (req.url === "/api/tags") return res.end(JSON.stringify({ models: "oops" }));
+    req.on("data", () => {});
+    req.on("end", () => res.end("{}"));
+  });
+  await new Promise((r) => lm.listen(0, "127.0.0.1", r));
+  await new Promise((r) => oll.listen(0, "127.0.0.1", r));
+  try {
+    const r = await runNodeAsync(["--input-type=module", "-e", `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      const a = await lib.llmChat("hi");
+      console.log(JSON.stringify({ ok: a.ok, msg: (a.message || "").slice(0, 80) }));
+    `], {
+      L4E_LMSTUDIO_BASE: `http://127.0.0.1:${lm.address().port}`,
+      L4E_OLLAMA_BASE: `http://127.0.0.1:${oll.address().port}`,
+    });
+    assert.equal(r.status, 0, `llmChat must resolve, not throw: ${r.stderr.slice(0, 300)}`);
+    const out = JSON.parse(r.stdout.trim().split("\n").pop());
+    assert.equal(out.ok, false, "garbage payloads resolve to a clean failure");
+    assert.equal(postedModel, "NO-POST", "no chat POST may come from a garbage model list");
+  } finally { lm.close(); oll.close(); }
+});
+
+test("withIdeasLock: a timed-out waiter never deletes the holder's lock", () => {
+  // F5: the 5s-timeout path runs degraded-but-unlocked — it must NOT rmSync a
+  // lock it never acquired (that let a third writer in beside the real holder)
+  const out = inStore("lockhold", (dir) => {
+    const lock = path.join(dir, "ideas.json.lock");
+    fs.mkdirSync(lock);
+    // future mtime keeps the lock "fresh" for the waiter's whole 5s budget —
+    // a same-age lock would be legitimately STOLEN at the end of the spin
+    // (that path has its own test); here we isolate the timed-out path
+    const future = new Date(Date.now() + 60000);
+    fs.utimesSync(lock, future, future);
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs"; import path from "node:path";
+    const t0 = Date.now();
+    const idea = lib.addIdea({ title: "locked-out" });
+    console.log(JSON.stringify({
+      waited: Date.now() - t0,
+      lockKept: fs.existsSync(path.join(process.env.L4E_STORE_DIR, "ideas.json.lock")),
+      wrote: lib.loadIdeas().ideas.some((i) => i.id === idea.id),
+    }));
+  `);
+  assert.ok(out.waited >= 4500, `waiter should burn its ~5s budget (waited ${out.waited}ms)`);
+  assert.equal(out.lockKept, true, "timed-out waiter must NOT rmSync the holder's lock");
+  assert.equal(out.wrote, true, "degraded (unlocked) write still lands");
+});
+
+test("withIdeasLock: a stale lock (>5s old) is stolen fast and cleaned up", () => {
+  const out = inStore("lockstale", (dir) => {
+    const lock = path.join(dir, "ideas.json.lock");
+    fs.mkdirSync(lock);
+    const old = new Date(Date.now() - 6000);
+    fs.utimesSync(lock, old, old);
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs"; import path from "node:path";
+    const t0 = Date.now();
+    lib.addIdea({ title: "after-stale" });
+    console.log(JSON.stringify({ ms: Date.now() - t0, gone: !fs.existsSync(path.join(process.env.L4E_STORE_DIR, "ideas.json.lock")) }));
+  `);
+  assert.ok(out.ms < 2000, `stale lock must be stolen fast (${out.ms}ms)`);
+  assert.equal(out.gone, true, "lock cleaned up after the steal");
+});
+
+test("backupHub nudges to prune past 10 snapshots", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-baknudge-"));
+  try {
+    // backup root must be OUTSIDE the tools/store roots — a snapshot inside
+    // its own copy source is ERR_FS_CP_EINVAL
+    const bak = path.join(dir, "backups");
+    fs.mkdirSync(path.join(dir, "tools"));
+    fs.mkdirSync(path.join(dir, "store"));
+    for (let i = 0; i < 11; i++) fs.mkdirSync(path.join(bak, `belt-2026-01-0${(i % 9) + 1}T00-00-0${i}-000Z`), { recursive: true });
+    const r = await runNodeAsync(["--input-type=module", "-e", `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      lib.backupHub();
+    `], { L4E_BACKUP_DIR: bak, L4E_TOOLS_DIR: path.join(dir, "tools"), L4E_STORE_DIR: path.join(dir, "store"), L4E_P0_MEMORY: path.join(dir, "p0-absent.json") });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /holds 12 snapshots/, "nudge fires past 10 (11 seeded + this one)");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("loadTools drops non-object manifests; statusAll survives a path-less one", async () => {
+  // a half-written/hand-broken .tool.json used to inject null/array entries into
+  // loadTools (crashing every consumer) and path.resolve(HUB, undefined) bricked
+  // start/doctor for ALL tools, not just the broken one
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-badman-"));
+  try {
+    fs.mkdirSync(path.join(dir, "tools"));
+    fs.writeFileSync(path.join(dir, "tools", "good.tool.json"), JSON.stringify({ id: "good", name: "g", kind: "service", path: "." }));
+    fs.writeFileSync(path.join(dir, "tools", "arr.tool.json"), "[1,2]");
+    fs.writeFileSync(path.join(dir, "tools", "str.tool.json"), '"just a string"');
+    fs.writeFileSync(path.join(dir, "tools", "nopath.tool.json"), JSON.stringify({ id: "nopath", name: "n", kind: "service", run: { port: 9 } }));
+    const r = await runNodeAsync(["--input-type=module", "-e", `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      const tools = lib.loadTools();
+      const s = await lib.statusAll();
+      console.log(JSON.stringify({ ids: tools.map((t) => t.id).sort(), listed: s.tools.some((t) => t.id === "nopath") }));
+    `], {
+      L4E_TOOLS_DIR: path.join(dir, "tools"),
+      L4E_STORE_DIR: dir,
+      L4E_P0_MEMORY: path.join(dir, "p0-absent.json"),
+      L4E_LMSTUDIO_BASE: "http://127.0.0.1:9",
+      L4E_OLLAMA_BASE: "http://127.0.0.1:9",
+      NODE_TEST_CONTEXT: "1",
+    });
+    assert.equal(r.status, 0, `statusAll must not crash on junk manifests: ${r.stderr.slice(0, 300)}`);
+    const out = JSON.parse(r.stdout.trim().split("\n").pop());
+    assert.deepEqual(out.ids, ["good", "nopath"], "non-object manifests dropped, path-less kept");
+    assert.equal(out.listed, true, "path-less manifest still appears in statusAll");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("loadIdeas quarantines an unparseable ideas.json instead of overwriting it", () => {
+  // the readJson fallback used to pass the shape check untouched, so the next
+  // addIdea silently clobbered a recoverable hand-corrupted file
+  const out = inStore("ideasgarbage", (dir) => {
+    fs.writeFileSync(path.join(dir, "ideas.json"), "{ this is (not json");
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs"; import path from "node:path";
+    const store = lib.loadIdeas();
+    const q = fs.readdirSync(process.env.L4E_STORE_DIR).filter((f) => f.startsWith("ideas.json.corrupt-"));
+    console.log(JSON.stringify({ n: store.ideas.length, quarantined: q.length }));
+  `);
+  assert.equal(out.n, 0, "unparseable store reads as empty");
+  assert.equal(out.quarantined, 1, "broken file moved aside, not silently overwritten");
+});
+
+test("services-toml: '#' inside a quoted value doesn't hide [models] or drop pins", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-stq-"));
+  const out = path.join(dir, "services.toml");
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    await runNode([script, "--write", "--out", out]);
+    const base = fs.readFileSync(out, "utf8");
+    // '#' inside a triple-quoted value is data — the naive indexOf strip cut
+    // there, flipped """ parity, hid the real header, and dropped the pin
+    fs.writeFileSync(out, base.replace("[models]\n", 'note = """has # hash inside"""\n[models]\ndevelopment = "my-pinned-model"\n'));
+    await runNode([script, "--write", "--out", out]);
+    assert.match(fs.readFileSync(out, "utf8"), /development = "my-pinned-model"/, "pin survives a # inside a quoted value");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("loadTools warns once per process on duplicate tool ids", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-dup-"));
+  try {
+    fs.mkdirSync(path.join(dir, "tools"));
+    for (const f of ["a.tool.json", "b.tool.json"])
+      fs.writeFileSync(path.join(dir, "tools", f), JSON.stringify({ id: "dup", name: f, kind: "service" }));
+    const r = await runNodeAsync(["--input-type=module", "-e", `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      lib.loadTools(); lib.loadTools();
+      console.log("ok");
+    `], { L4E_TOOLS_DIR: path.join(dir, "tools") });
+    assert.equal(r.status, 0, r.stderr);
+    const warns = (r.stderr.match(/duplicate tool id "dup"/g) || []).length;
+    assert.equal(warns, 1, `warned exactly once per process (got ${warns}): ${r.stderr}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

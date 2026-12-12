@@ -114,8 +114,18 @@ function extractModelsSection(text) {
     // real header, and silently dropped pinned [models] entries on --write
     let line = lines[i];
     if (!inMulti) {
-      const h = line.indexOf("#");
-      if (h >= 0) line = line.slice(0, h);
+      // '#' inside a quoted value (desc = """has # hash inside""") is data, not
+      // a comment — a naive indexOf cut there broke """ parity, hid the real
+      // [models] header, and silently dropped pinned entries on --write;
+      // scan and cut only at the first '#' outside "..." / '...' quotes
+      let cut = -1, inQ = "";
+      for (let c = 0; c < line.length; c++) {
+        const ch = line[c];
+        if (inQ) { if (ch === "\\") c++; else if (ch === inQ) inQ = ""; }
+        else if (ch === '"' || ch === "'") inQ = ch;
+        else if (ch === "#") { cut = c; break; }
+      }
+      if (cut >= 0) line = line.slice(0, cut);
     }
     if (((line.match(/"""/g) || []).length) % 2) { inMulti = !inMulti; continue; }
     if (!inMulti && /^\[models\]\s*(#.*)?$/.test(lines[i].trim())) { start = i; break; }
