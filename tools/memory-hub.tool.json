@@ -1,0 +1,22 @@
+{
+  "id": "memory-hub",
+  "name": "P0 Root Memory Hub",
+  "path": "E:\\P0",
+  "kind": "memory",
+  "summary": "File-based multi-agent memory hub: root memory.json registry + per-project memory/ folders (blueprint, issues, agents, snapshots, ledger.jsonl). Resolution Synthesis agent statically analyzes src trees.",
+  "capabilities": [
+    "HTTP API on :4820 (belt start memory-hub): GET /health, /memory, /memory/:project; POST issues/log/snapshot, /remember — see E:\\P0\\p1Oldcomp\\README.md",
+    "shared cross-project memory via JSON files (E:\\P0\\memory.json registry)",
+    "synthesis agent: E:\\P0\\p1Oldcomp\\src\\synthesis\\agent.js <dir> — dep-graph, circular deps, layer rules",
+    "belt bridge: node scripts/p0-synthesize.mjs — runs synthesis and pushes verdict/issues into the hub via the API (deduped)",
+    "require()-able API: memory/manager.js exports addIssue/addAgentLog/addSnapshot/initProject",
+    "belt 'remember' mirrors into its activityLog"
+  ],
+  "run": { "cmd": "node E:\\P0\\memory-api.js", "port": 4820, "open": "http://127.0.0.1:4820/health" },
+  "health": "http://127.0.0.1:4820/health",
+  "requires": {},
+  "docs": ["p1Oldcomp/README.md", "memory.json"],
+  "status": "reference",
+  "tags": ["memory", "agents", "files"],
+  "notes": "CANONICAL tree is E:\\P0\\p1Oldcomp — the copy at E:\\p1Oldcomp is stale (broken agent.js). manager.js has a hub-path off-by-one bug (sync silently no-ops). HTTP API lives in E:\\P0\\memory-api.js (belt start memory-hub); direct JSON-file access also works. p2/p3 are empty stubs."
+}

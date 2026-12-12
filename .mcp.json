@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "live4ever-belt": {
+      "command": "node",
+      "args": ["mcp/belt-mcp.mjs"]
+    }
+  }
+}

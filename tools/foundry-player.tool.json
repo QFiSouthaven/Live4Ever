@@ -1,0 +1,36 @@
+{
+  "id": "foundry-player",
+  "name": "Foundry Player (agent suite)",
+  "path": "C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player",
+  "kind": "suite",
+  "summary": "Zero-dependency Python local-LLM agent suite: App2 codex-clone CLI, App3 supervisor router, App4 conductor mission queue (machine-verified acceptance), App5 Foundry harness (9-tool agent + MCP server + Tkinter GUI), App6 client-finder.",
+  "capabilities": [
+    "run.bat --gui (Tkinter unifying UI) | --task \"...\" (auto-routed) | --quick \"...\" (direct harness) | --queue | --status | --selftest",
+    "MCP servers: App5/mcp_server.py, App4/mcp_server.py (stdio)",
+    "mission JSON drop-queue: App4/missions/inbox/ with file_exists/file_contains/answer_contains checks",
+    "shared memory ledger: App5/memory/ledger.json; jailed workspace App5/workspace/"
+  ],
+  "run": {
+    "cmd": "\"C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat\" --gui"
+  },
+  "health": null,
+  "requires": {},
+  "docs": [
+    "App5/README.md",
+    "App4/README.md",
+    "App3/README_SIMPLE.md",
+    "App2/README.md",
+    "update-notes.txt"
+  ],
+  "status": "runnable",
+  "tags": [
+    "agents",
+    "python",
+    "mcp",
+    "gui"
+  ],
+  "notes": "Pure stdlib Python 3.10+, needs LM Studio :1234 with a model loaded (harness_config.json model is blank = auto-detect picks first loaded model via detect_model). Tidied 2026-12-10: App6 code moved from App5\\Leads\\App6 into App6\\client-finder (reference-checked, nothing imported the old path), start-harness.bat recreated as run.bat --quick wrapper, top-level README.md added. Model pin blanked 2026-12-10 (old pin qwen3.6-35b-a3b-... was no longer loaded anyway); selftest 6/6 after.",
+  "test": {
+    "cmd": "\"C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat\" --selftest"
+  }
+}

@@ -1,0 +1,780 @@
+/**
+ * lib.mjs — shared core of the Live4Ever tool belt.
+ * Used by belt.mjs (CLI) and mcp/belt-mcp.mjs (MCP server for harnesses).
+ * Zero dependencies.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import http from "node:http";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { createConnection } from "node:net";
+
+export const HUB = path.dirname(fileURLToPath(import.meta.url));
+export const TOOLS_DIR = path.join(HUB, "tools");
+export const STORE = path.join(HUB, "store");
+export const RUNTIME_FILE = path.join(STORE, "runtime.json");
+export const IDEAS_FILE = path.join(STORE, "ideas.json");
+export const MEMORY_FILE = path.join(STORE, "memory.jsonl");
+export const OUTPUTS_DIR = path.join(STORE, "outputs");
+export const LOGS_DIR = path.join(STORE, "logs");
+export const LMSTUDIO_BASE = "http://127.0.0.1:1234";
+export const OLLAMA_BASE = "http://127.0.0.1:11434";
+
+export const toolLogPath = (id) => path.join(LOGS_DIR, `${id}.log`);
+
+/** Last n lines of a tool's captured log as a string ("" if no log yet or empty). */
+export async function tailLog(id, n = 40) {
+  const p = toolLogPath(id);
+  if (!fs.existsSync(p)) return "";
+  const lines = fs.readFileSync(p, "utf8").replace(/\r\n?/g, "\n").split("\n");
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines.slice(-Math.max(1, Number(n) || 40)).join("\n");
+}
+export const P0_MEMORY = "E:\\P0\\memory.json"; // Root Memory Hub (may be absent)
+
+export const BACKENDS = [
+  { id: "lmstudio", label: "LM Studio", url: "http://127.0.0.1:1234/v1/models" },
+  { id: "ollama", label: "Ollama", url: "http://127.0.0.1:11434/api/tags" },
+];
+
+export const readJson = (p, fallback = null) => {
+  try { return JSON.parse(fs.readFileSync(p, "utf8")); }
+  catch (e) {
+    // A corrupt-but-present store silently becoming the fallback is data loss —
+    // say so loudly before some later write overwrites it.
+    if (fs.existsSync(p)) console.error(`warn: ${p} is not readable JSON (${e.message}) — using fallback; fix the file before it gets overwritten`);
+    return fallback;
+  }
+};
+export const writeJson = (p, obj) => {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  // tmp + rename: a crash mid-write can't leave a truncated store that readJson
+  // would silently treat as empty (rename replaces atomically on one volume).
+  const tmp = `${p}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, p);
+};
+export const nowIso = () => new Date().toISOString();
+
+// ------------------------------------------------------------------ tools
+
+export function loadTools() {
+  if (!fs.existsSync(TOOLS_DIR)) return [];
+  return fs.readdirSync(TOOLS_DIR)
+    .filter((f) => f.endsWith(".tool.json"))
+    .map((f) => {
+      const t = readJson(path.join(TOOLS_DIR, f));
+      if (t) t.__file = f;
+      return t;
+    })
+    .filter(Boolean)
+    .sort((a, b) => (a.id || "").localeCompare(b.id || ""));
+}
+
+export const findTool = (id) => loadTools().find((t) => t.id === id) || null;
+
+export function httpCheck(url, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    if (!url) return resolve({ ok: false, detail: "no url" });
+    const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve({ ok: res.statusCode < 500, detail: `HTTP ${res.statusCode}` });
+    });
+    req.on("error", (e) => resolve({ ok: false, detail: e.code || e.message }));
+    req.on("timeout", () => { req.destroy(); resolve({ ok: false, detail: "timeout" }); });
+  });
+}
+
+export function portOpen(port, host = "127.0.0.1", timeoutMs = 700) {
+  return new Promise((resolve) => {
+    const sock = createConnection({ port, host }, () => { sock.destroy(); resolve(true); });
+    sock.on("error", () => resolve(false));
+    sock.setTimeout(timeoutMs, () => { sock.destroy(); resolve(false); });
+  });
+}
+
+export function pidAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+export const runtime = () => readJson(RUNTIME_FILE, { running: {} });
+export const saveRuntime = (rt) => writeJson(RUNTIME_FILE, rt);
+
+export async function toolRunning(t) {
+  if (t.run?.port && await portOpen(t.run.port)) return true;
+  const rec = runtime().running?.[t.id];
+  return rec && pidAlive(rec.pid) ? true : false;
+}
+
+export async function listToolsStatus() {
+  const out = [];
+  for (const t of loadTools()) {
+    out.push({
+      id: t.id,
+      name: t.name,
+      kind: t.kind,
+      status: (await toolRunning(t)) ? "running" : (t.status || "unknown"),
+      port: t.run?.port ?? null,
+      summary: t.summary,
+    });
+  }
+  return out;
+}
+
+export async function startTool(id) {
+  const t = findTool(id);
+  if (!t) return { ok: false, message: `no tool with id "${id}"` };
+  if (!t.run?.cmd) return { ok: false, message: `tool "${id}" has no run command (kind: ${t.kind})` };
+  if (t.run.port && await portOpen(t.run.port))
+    return { ok: true, message: `${id}: already listening on :${t.run.port}` };
+  // A tracked-but-still-booting pid (cold starts take tens of seconds to bind
+  // the port) must not be double-spawned — the second spawn orphans the first
+  // and overwrites its runtime record, so `belt stop` could never kill it.
+  const prior = runtime().running?.[id];
+  if (prior?.pid && pidAlive(prior.pid))
+    return { ok: true, message: `${id}: already starting/running (pid ${prior.pid}) — check: belt logs ${id}` };
+  const cwd = path.resolve(HUB, t.path, t.run.cwd || ".");
+  if (!fs.existsSync(cwd)) return { ok: false, message: `path missing: ${cwd}` };
+  fs.mkdirSync(LOGS_DIR, { recursive: true });
+  const logPath = toolLogPath(id);
+  const logFd = fs.openSync(logPath, "a");
+  let child;
+  try {
+    child = spawn(t.run.cmd, { cwd, shell: true, detached: true, stdio: ["ignore", logFd, logFd], windowsHide: true });
+  } finally {
+    fs.closeSync(logFd); // child inherited the handle at spawn time
+  }
+  child.unref();
+  const rt = runtime();
+  rt.running[t.id] = { pid: child.pid, startedAt: nowIso(), cmd: t.run.cmd, cwd, logPath };
+  saveRuntime(rt);
+  return { ok: true, message: `launched ${id} pid ${child.pid} (${t.run.cmd})`, pid: child.pid, open: t.run.open || null, logPath };
+}
+
+export async function stopTool(id) {
+  const rt = runtime();
+  const rec = rt.running?.[id];
+  if (!rec) return { ok: false, message: `"${id}" not tracked as running by belt (may have been started elsewhere)` };
+  try {
+    if (process.platform === "win32") {
+      spawn(`taskkill /PID ${Number(rec.pid)} /T /F`, { shell: true, stdio: "ignore" });
+    } else {
+      process.kill(-rec.pid, "SIGTERM");
+    }
+    delete rt.running[id];
+    saveRuntime(rt);
+    return { ok: true, message: `stopped ${id} (pid ${rec.pid})` };
+  } catch (e) {
+    return { ok: false, message: `failed to stop pid ${rec.pid}: ${e.message}` };
+  }
+}
+
+/**
+ * Make sure a tool is up: if not running, start it and wait (poll toolRunning)
+ * until it answers or timeoutMs expires. The autonomy primitive: harnesses
+ * call this instead of babysitting start+poll loops.
+ */
+export async function ensureUp(id, { timeoutMs = 60000 } = {}) {
+  const t = findTool(id);
+  if (!t) return { ok: false, message: `no tool with id "${id}"` };
+  if (await toolRunning(t)) return { ok: true, running: true, wasRunning: true };
+  if (!t.run?.cmd) return { ok: false, message: `"${id}" is not running and has no run command (kind: ${t.kind})` };
+  const s = await startTool(id);
+  if (!s.ok) return { ok: false, message: `could not start ${id}: ${s.message}` };
+  const deadline = Date.now() + timeoutMs;
+  // A live pid is NOT up — wait for the port to actually bind (tsx cold starts take tens of seconds).
+  while (Date.now() < deadline) {
+    const up = t.run.port ? await portOpen(t.run.port) : await toolRunning(t);
+    if (up) return { ok: true, running: true, wasRunning: false, startedAs: s };
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  return { ok: false, message: `${id} did not come up within ${Math.round(timeoutMs / 1000)}s — check: belt logs ${id}` };
+}
+
+export async function startAll() {
+  const results = [];
+  for (const t of loadTools()) {
+    if (!t.run?.cmd) continue;
+    results.push({ id: t.id, ...(await startTool(t.id)) });
+  }
+  return results;
+}
+
+export async function stopAll() {
+  const ids = Object.keys(runtime().running || {});
+  const results = [];
+  for (const id of ids) results.push({ id, ...(await stopTool(id)) });
+  return results;
+}
+
+export function backupHub() {
+  const stamp = nowIso().replace(/[:.]/g, "-");
+  const dest = path.join(HUB, "backups", `belt-${stamp}`);
+  fs.mkdirSync(dest, { recursive: true });
+  const copied = [];
+  for (const item of ["tools", "store", "docs", "scripts", "mcp", "test", "belt.mjs", "lib.mjs", "serve.mjs", "CLAUDE.md", "README.md"]) {
+    const src = path.join(HUB, item);
+    if (!fs.existsSync(src)) continue;
+    // store: back up the data files only (skip logs/ noise and outputs/ bulk)
+    if (item === "store") {
+      fs.mkdirSync(path.join(dest, "store"), { recursive: true });
+      for (const s of ["ideas.json", "memory.jsonl", "runtime.json"])
+        if (fs.existsSync(path.join(src, s))) fs.copyFileSync(path.join(src, s), path.join(dest, "store", s));
+      copied.push("store (data files only)");
+      continue;
+    }
+    fs.cpSync(src, path.join(dest, item), { recursive: true });
+    copied.push(item);
+  }
+  return { dest, copied };
+}
+
+export async function statusAll() {
+  const backends = [];
+  for (const b of BACKENDS) {
+    const r = await httpCheck(b.url);
+    backends.push({ ...b, up: r.ok, detail: r.detail });
+  }
+  const tools = [];
+  for (const t of loadTools()) {
+    const running = await toolRunning(t);
+    let detail = null;
+    if (t.health) detail = (await httpCheck(t.health)).ok ? "healthy" : "no health response";
+    else if (t.run?.port) detail = (await portOpen(t.run.port)) ? `port :${t.run.port} open` : `port :${t.run.port} closed`;
+    tools.push({ id: t.id, running, detail });
+  }
+  return { backends, tools };
+}
+
+export async function doctorAll() {
+  const results = [];
+  for (const t of loadTools()) {
+    const issues = [];
+    const toolPath = path.resolve(HUB, t.path); // same HUB-relative resolution startTool uses
+    if (!fs.existsSync(toolPath)) issues.push(`path missing: ${toolPath}`);
+    if (t.requires?.node_modules && !fs.existsSync(path.join(toolPath, "node_modules")))
+      issues.push("node_modules missing — run npm install there");
+    if (t.requires?.venv && !fs.existsSync(path.join(toolPath, ".venv")))
+      issues.push(".venv missing — provision the venv (see tool docs)");
+    for (const f of t.requires?.env_file || []) {
+      if (!fs.existsSync(path.join(toolPath, f))) issues.push(`missing ${f}`);
+    }
+    if (t.run?.port && await portOpen(t.run.port)) issues.push(`port :${t.run.port} already in use (already running?)`);
+    results.push({ id: t.id, ok: issues.length === 0, issues });
+  }
+  return results;
+}
+
+// ------------------------------------------------------------- http helpers
+
+/** Minimal JSON-over-http helper. Never throws: transport failures come back as { status: 0, error }. */
+export function httpRequest(method, url, body, timeoutMs = 30000) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(url); } catch (e) { return resolve({ status: 0, error: `bad url: ${e.message}`, json: null, text: "" }); }
+    const payload = body == null ? null : (typeof body === "string" ? body : JSON.stringify(body));
+    // http.request throws synchronously on a non-token method (e.g. a path
+    // typed where METHOD was expected) — keep the never-throws contract.
+    if (!/^[A-Za-z]+$/.test(String(method))) return resolve({ status: 0, error: `bad method: ${method}`, json: null, text: "" });
+    const req = http.request(
+      {
+        hostname: u.hostname,
+        port: u.port || 80,
+        path: u.pathname + u.search,
+        method: method.toUpperCase(),
+        timeout: timeoutMs,
+        headers: payload != null
+          ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
+          : {},
+      },
+      (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { data += c; });
+        res.on("end", () => {
+          let json = null;
+          try { json = JSON.parse(data); } catch { /* not JSON — raw text kept */ }
+          resolve({ status: res.statusCode, statusText: res.statusMessage, json, text: data });
+        });
+      }
+    );
+    req.on("error", (e) => resolve({ status: 0, error: e.code || e.message, json: null, text: "" }));
+    req.on("timeout", () => { req.destroy(); resolve({ status: 0, error: "timeout", json: null, text: "" }); });
+    if (payload != null) req.write(payload);
+    req.end();
+  });
+}
+
+/**
+ * REST call against a belt tool's local server: http://127.0.0.1:<run.port><path>.
+ * body: JSON string, "@file.json", or null. Guard: only ever talks to 127.0.0.1.
+ * Returns { ok, method, url, status, statusText, body } on response, or { ok: false, message }.
+ */
+export async function restCall(id, method = "GET", urlPath = "/", body = null, { autoStart = false, timeoutMs = 30000 } = {}) {
+  const t = findTool(id);
+  if (!t) return { ok: false, message: `no tool with id "${id}"` };
+  const port = t.run?.port;
+  if (!port) return { ok: false, message: `tool "${id}" has no run.port — it exposes no local REST API` };
+  let p = String(urlPath || "/");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(p) || p.startsWith("//"))
+    return { ok: false, message: `path must be a path like /api/health, not a full URL — belt only calls http://127.0.0.1:${port}` };
+  if (!p.startsWith("/")) p = "/" + p;
+  if (!(await portOpen(port))) {
+    if (!autoStart)
+      return { ok: false, message: `port :${port} closed — is "${id}" running? try: belt start ${id} (or pass autoStart/--start)` };
+    const up = await ensureUp(id, { timeoutMs: 90000 });
+    if (!up.ok || !(await portOpen(port)))
+      return { ok: false, message: up.message || `auto-started ${id} but port :${port} never opened` };
+  }
+  let payload = null;
+  if (body != null && body !== "") {
+    if (typeof body === "string" && body.startsWith("@")) {
+      const file = body.slice(1);
+      try { payload = fs.readFileSync(file, "utf8"); }
+      catch (e) { return { ok: false, message: `cannot read body file "${file}": ${e.message}` }; }
+    } else payload = typeof body === "string" ? body : JSON.stringify(body); // objects must be serialized, not String()'d
+    payload = payload.replace(/^\uFEFF/, ""); // strip UTF-8 BOM (common on Windows-written JSON files)
+    try { JSON.parse(payload); }
+    catch { return { ok: false, message: "request body is not valid JSON" }; }
+  }
+  const methodUp = String(method || "GET").toUpperCase();
+  const url = `http://127.0.0.1:${port}${p}`;
+  const r = await httpRequest(methodUp, url, payload, timeoutMs);
+  if (r.status === 0) return { ok: false, message: `request to ${url} failed: ${r.error}` };
+  return {
+    ok: r.status < 400,
+    method: methodUp,
+    url,
+    status: r.status,
+    statusText: r.statusText || "",
+    body: r.json !== null ? r.json : r.text,
+  };
+}
+
+/** Ollama fallback chat. Returns { ok, model, backend, text } or null when Ollama can't serve. */
+async function ollamaChat(prompt, { model, system, maxTokens } = {}) {
+  const tags = await httpRequest("GET", `${OLLAMA_BASE}/api/tags`, null, 3000);
+  if (tags.status === 0 || tags.status >= 400 || !tags.json?.models?.length) return null;
+  const useModel = model || tags.json.models[0].name;
+  const messages = [];
+  if (system) messages.push({ role: "system", content: String(system) });
+  messages.push({ role: "user", content: String(prompt) });
+  const body = { model: useModel, messages, stream: false };
+  if (maxTokens) body.options = { num_predict: Number(maxTokens) };
+  const r = await httpRequest("POST", `${OLLAMA_BASE}/api/chat`, body, 60000);
+  if (r.status === 0 || r.status >= 400) return null;
+  const text = r.json?.message?.content;
+  if (text == null) return null;
+  return { ok: true, model: useModel, backend: "ollama", text };
+}
+
+/**
+ * Chat with a local LLM: LM Studio first (OpenAI-compatible), Ollama fallback.
+ * opts: { model, system, maxTokens }. Without model, uses the first model the backend reports.
+ * Returns { ok, model, backend, text } or { ok: false, message }.
+ */
+export async function llmChat(prompt, { model, system, maxTokens } = {}) {
+  let lmError = null;
+  const models = await httpRequest("GET", `${LMSTUDIO_BASE}/v1/models`, null, 5000);
+  if (models.status === 0)
+    lmError = `LM Studio not responding at ${LMSTUDIO_BASE} (${models.error === "timeout" ? "timeout" : models.error})`;
+  else if (models.status >= 400 || !models.json?.data?.length)
+    lmError = `LM Studio reports no loaded models (HTTP ${models.status})`;
+  else {
+    // Small ladder: reasoning models can burn the whole budget on hidden thinking
+    // tokens and answer empty — try up to 3 loaded models before giving up.
+    const candidates = model ? [model] : models.json.data.slice(0, 3).map((m) => m.id);
+    const messages = [];
+    if (system) messages.push({ role: "system", content: String(system) });
+    messages.push({ role: "user", content: String(prompt) });
+    for (const useModel of candidates) {
+      const body = { model: useModel, messages, stream: false };
+      if (maxTokens) body.max_tokens = Number(maxTokens);
+      const r = await httpRequest("POST", `${LMSTUDIO_BASE}/v1/chat/completions`, body, 60000);
+      if (r.status === 0) { lmError = `LM Studio request failed: ${r.error}`; continue; }
+      if (r.status >= 400) { lmError = `LM Studio returned HTTP ${r.status}: ${(r.text || "").slice(0, 400)}`; continue; }
+      const ch = r.json?.choices?.[0];
+      const text = ch?.message?.content;
+      if (text == null) { lmError = `LM Studio response had no message content (HTTP ${r.status})`; continue; }
+      if (text === "" && ch.finish_reason === "length") { lmError = `model "${useModel}" burned its token limit on hidden thinking (reasoning model) — tried ${candidates.length}, none produced content`; continue; }
+      return { ok: true, model: useModel, backend: "lmstudio", text };
+    }
+  }
+  const o = await ollamaChat(prompt, { model, system, maxTokens });
+  if (o) return o;
+  return { ok: false, message: `${lmError} — and Ollama (:11434) could not serve either (start one, or load a model)` };
+}
+
+// ------------------------------------------------------------- wish routing
+
+// Pure function words only — domain words (app, build, tool…) are SIGNAL in this catalog.
+const ROUTE_STOPWORDS = new Set(("a an the to for with and or of my me i we you it its this that is are be on in at " +
+  "some want need please can could just really maybe thing things using use from into new made").split(" "));
+
+/** Lexical scoring of a wish against the tool catalog (id/name x3, capabilities x2, summary x1). */
+export function scoreTools(wish, tools = loadTools()) {
+  const words = String(wish).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !ROUTE_STOPWORDS.has(w));
+  return tools
+    .map((t) => {
+      const idName = `${(t.id || "")} ${(t.name || "")}`.toLowerCase();
+      const caps = (t.capabilities || []).join(" ").toLowerCase();
+      const sum = (t.summary || "").toLowerCase();
+      let score = 0;
+      const hits = [];
+      for (const w of words) {
+        let s = 0;
+        if (idName.includes(w)) s = 3;
+        else if (caps.includes(w)) s = 2;
+        else if (sum.includes(w)) s = 1;
+        if (s) { score += s; hits.push(w); }
+      }
+      return { id: t.id, name: t.name, score, hits, summary: t.summary || "" };
+    })
+    .filter((r) => r.score > 0)
+    .sort((a, b) => b.score - a.score);
+}
+
+/**
+ * Route a free-form wish to the best belt tool — the diagram's "tool selection".
+ * LLM-assisted when a local backend answers (strict-JSON pick validated against
+ * the catalog); always falls back to deterministic lexical scoring. Never throws.
+ */
+export async function routeWish(wish, { useLlm = true, tools = loadTools() } = {}) {
+  const ranked = scoreTools(wish, tools);
+  if (!useLlm) return { tool: ranked[0]?.id ?? null, method: "lexical", ranked };
+  const catalog = tools.map((t) => ({ id: t.id, name: t.name, kind: t.kind, summary: t.summary, capabilities: t.capabilities || [] }));
+  const sys = "You are the router of a local tool belt. Pick the single best tool for the wish. Reply with ONLY one JSON object and nothing else: {\"tool\":\"<catalog id>\",\"why\":\"<one short sentence>\",\"alternatives\":[\"<id>\",...\"]}. Only use ids from the catalog. If nothing fits, use \"tool\":\"none\".";
+  const r = await llmChat(`WISH: ${wish}\n\nCATALOG:\n${JSON.stringify(catalog)}`, { system: sys, maxTokens: 600 });
+  if (r.ok) {
+    const m = String(r.text).match(/\{[\s\S]*\}/);
+    if (m) {
+      try {
+        const pick = JSON.parse(m[0]);
+        const known = (x) => tools.some((t) => t.id === x);
+        if (pick.tool && pick.tool !== "none" && known(pick.tool))
+          return { tool: pick.tool, why: pick.why || null, method: "llm", model: r.model,
+            alternatives: (Array.isArray(pick.alternatives) ? pick.alternatives : []).filter(known), ranked };
+        if (pick.tool === "none")
+          return { tool: null, why: pick.why || null, method: "llm-none", ranked };
+      } catch { /* fall through to lexical */ }
+    }
+    return { tool: ranked[0]?.id ?? null, method: "lexical-fallback", llmNote: "could not parse LLM pick", ranked };
+  }
+  return { tool: ranked[0]?.id ?? null, method: "lexical-fallback", llmNote: r.message, ranked };
+}
+
+// -------------------------------------------------------------- idea store
+
+export const loadIdeas = () => readJson(IDEAS_FILE, { ideas: [] });
+
+export function addIdea({ title, notes, complexity, mvp, eta }) {
+  const store = loadIdeas();
+  // Same-millisecond adds must not collide (dashboard double-click, scripted
+  // import) — linkIdea/setIdeaStatus find() the first match and would mutate
+  // the wrong idea. Suffix only on collision so normal ids keep their shape.
+  let id = "idea-" + Date.now().toString(36);
+  for (let n = 2; store.ideas.some((x) => x.id === id); n++) id = `idea-${Date.now().toString(36)}-${n}`;
+  const idea = {
+    id,
+    title, notes: notes || "",
+    complexity: complexity || null, mvp: mvp || null, eta: eta || null,
+    linkedActions: [], status: "new", createdAt: nowIso(),
+  };
+  store.ideas.push(idea);
+  writeJson(IDEAS_FILE, store);
+  return idea;
+}
+
+export function linkIdea(id, tool, action = "use") {
+  const store = loadIdeas();
+  const i = store.ideas.find((x) => x.id === id);
+  if (!i) return null;
+  i.linkedActions.push({ tool, action, linkedAt: nowIso() });
+  writeJson(IDEAS_FILE, store);
+  return i;
+}
+
+export function setIdeaStatus(id, status) {
+  const store = loadIdeas();
+  const i = store.ideas.find((x) => x.id === id);
+  if (!i) return null;
+  i.status = status;
+  i.updatedAt = nowIso();
+  writeJson(IDEAS_FILE, store);
+  return i;
+}
+
+/**
+ * Verify a drive-app-builder build for real — the builder's "success" is its
+ * word, not proof the app compiles. Uses the builder's own pipeline:
+ * /api/export-app writes the files under its EXPORT_ROOT (with tsconfig/
+ * index.html normalization), /api/verify-build runs npm install + npm run
+ * build there as a background job; we poll to a terminal state.
+ * Returns { ok, status: "success"|"failed"|"error"|"timeout", folder?, jobId?, logTail?, message? }.
+ */
+export async function verifyBuilderBuild(appName, files, { timeoutMs = 20 * 60 * 1000, pollMs = 5000, onProgress = null } = {}) {
+  if (!Array.isArray(files) || !files.length) return { ok: false, status: "error", message: "no files to verify" };
+  const up = await ensureUp("drive-app-builder", { timeoutMs: 90000 });
+  if (!up.ok) return { ok: false, status: "error", message: up.message };
+  const exp = await restCall("drive-app-builder", "POST", "/api/export-app", { appName, files }, { timeoutMs: 60000 });
+  if (!exp.ok || !exp.body?.folder)
+    return { ok: false, status: "error", message: `export-app failed (${exp.status ?? "-"}): ${JSON.stringify(exp.body ?? exp.message).slice(0, 300)}` };
+  const folder = exp.body.folder;
+  const vb = await restCall("drive-app-builder", "POST", "/api/verify-build", { folder }, { timeoutMs: 30000 });
+  if (!vb.ok || !vb.body?.jobId)
+    return { ok: false, status: "error", folder, message: `verify-build could not start (${vb.status ?? "-"}): ${JSON.stringify(vb.body ?? vb.message).slice(0, 300)}` };
+  const jobId = vb.body.jobId;
+  const budget = Math.min(Number(vb.body.pollBudgetMs) || timeoutMs, timeoutMs);
+  const deadline = Date.now() + budget + 60000; // server-side budget + grace
+  let job = null;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, pollMs));
+    const g = await restCall("drive-app-builder", "GET", `/api/verify-build/${jobId}`, null, { timeoutMs: 15000 });
+    if (!g.ok) continue; // transient poll miss — keep polling within budget
+    job = g.body;
+    if (onProgress) { try { onProgress({ jobId, phase: job.phase, status: job.status }); } catch { /* progress is best-effort */ } }
+    if (job.status && job.status !== "running") break;
+  }
+  if (!job || job.status === "running")
+    return { ok: false, status: "timeout", jobId, folder, message: `verify job ${jobId} still running after ${Math.round(budget / 60000)} min — check: belt call drive-app-builder GET /api/verify-build/${jobId}` };
+  return {
+    ok: job.status === "success", status: job.status, jobId, folder, phase: job.phase ?? null,
+    error: job.error || null,
+    ...(job.status === "success" ? {} : { logTail: String(job.logTail || "").slice(-2000) }),
+  };
+}
+
+/**
+ * Execute an idea ("Build from" in the diagram).
+ * - With linkedActions: runs each action against its tool (auto-starts tools;
+ *   actions starting with "/" are POSTed as REST paths with {prompt}; other
+ *   actions are recorded as guidance for the harness). Idea reaches "built"
+ *   only when every action executed ok.
+ * - Without: hands the idea to drive-app-builder /api/request (10-min budget),
+ *   captures resp.files into store/outputs/<id>, then — unless verify:false —
+ *   exports + verifies the app with verifyBuilderBuild(). "built" requires the
+ *   verify job to pass; a failed/unrunnable verify leaves the idea "building"
+ *   (retryable) with evidence in idea.build.verification.
+ * dryRun returns the payload without calling anything.
+ */
+export async function buildIdea(id, { dryRun = false, verify = true, onLog = () => {} } = {}) {
+  const store = loadIdeas();
+  const idea = store.ideas.find((i) => i.id === id);
+  if (!idea) return { ok: false, message: `no idea "${id}"` };
+  if (idea.status === "built") return { ok: false, message: `${id} is already built` };
+  // A build can run ~30 min; re-load the store at every write so ideas added or
+  // changed meanwhile (dashboard, another terminal) are never clobbered by this
+  // call's stale snapshot — only this idea's mutable fields are merged back.
+  const saveIdea = () => {
+    const fresh = loadIdeas();
+    const target = fresh.ideas.find((i) => i.id === id);
+    if (target) Object.assign(target, { status: idea.status, build: idea.build, updatedAt: idea.updatedAt });
+    writeJson(IDEAS_FILE, fresh);
+  };
+  const prompt = [
+    idea.title,
+    idea.mvp && `MVP scope: ${idea.mvp}`,
+    idea.notes && String(idea.notes),
+    idea.eta && `Target effort: ${idea.eta}`,
+  ].filter(Boolean).join("\n\n");
+
+  // --- linked-actions path (the diagram's "link able actions" actually executing) ---
+  const actions = (Array.isArray(idea.linkedActions) ? idea.linkedActions : []).filter((a) => a?.tool);
+  if (actions.length) {
+    if (dryRun)
+      return { ok: true, dryRun: true, via: "linkedActions", prompt,
+        actions: actions.map((a) => ({ tool: a.tool, action: a.action, rest: String(a.action).startsWith("/") })) };
+    // Live marker so the dashboard + /api/idea-build 409 guard treat a
+    // linked-actions run as in-flight too (the final write drops the phase).
+    idea.build = { startedAt: nowIso(), via: "linkedActions", phase: "executing" };
+    idea.updatedAt = nowIso();
+    saveIdea();
+    const results = [];
+    for (const a of actions) {
+      const t = findTool(a.tool);
+      if (!t) { results.push({ tool: a.tool, action: a.action, ok: false, message: "tool not registered in belt" }); continue; }
+      const isRest = String(a.action).startsWith("/");
+      if (!isRest) { results.push({ tool: a.tool, action: a.action, ok: true, executed: false, message: `manual action — harness performs it (see: belt info ${a.tool})` }); continue; }
+      if (!t.run?.port) { results.push({ tool: a.tool, action: a.action, ok: false, message: "tool has no REST port" }); continue; }
+      const up = await ensureUp(a.tool);
+      if (!up.ok) { results.push({ tool: a.tool, action: a.action, ok: false, message: up.message }); continue; }
+      const r = await restCall(a.tool, "POST", a.action, { prompt }, { timeoutMs: 600000 });
+      results.push({ tool: a.tool, action: a.action, ok: !!r.ok, executed: true, status: r.status ?? null, response: r.body ?? r.message });
+    }
+    const allOk = results.every((r) => r.ok);
+    const allExecuted = results.every((r) => r.executed !== false);
+    idea.status = allOk && allExecuted ? "built" : "building";
+    idea.build = { startedAt: nowIso(), via: "linkedActions", results };
+    idea.updatedAt = nowIso();
+    saveIdea();
+    remember(`${id} "${idea.title}" → linkedActions ${results.filter((r) => r.ok).length}/${results.length} ok — idea ${idea.status}`,
+      "belt", { kind: "build-outcome" });
+    return { ok: allOk, message: `${id} → ${results.length} linked action(s): ${allOk ? (allExecuted ? "all executed" : "ok, manual actions pending") : "some failed"} — idea status: ${idea.status}`, results };
+  }
+
+  // --- default path: drive-app-builder ---
+  const builder = findTool("drive-app-builder");
+  if (!builder?.run?.port) return { ok: false, message: "drive-app-builder is not registered with a port" };
+  const url = `http://127.0.0.1:${builder.run.port}/api/request`;
+  if (dryRun) return { ok: true, dryRun: true, target: url, prompt, verify: !!verify };
+  // Failure paths must retire the live "generating" marker (dashboard hides the
+  // build button while it is fresh) and record why, still retryable from "new".
+  const failBuild = (message) => {
+    idea.build = { ...idea.build, phase: "failed", error: message, failedAt: nowIso() };
+    idea.updatedAt = nowIso();
+    saveIdea();
+    return { ok: false, message };
+  };
+  // Live progress marker for the dashboard (idea.build.phase: generating →
+  // verifying → done states below). Written before the cold-start wait so a
+  // second click can't start a duplicate build. A crashed build leaves it
+  // behind — `belt idea status <id> new` clears; the dashboard ages markers out.
+  idea.build = { startedAt: nowIso(), builder: "drive-app-builder", phase: "generating" };
+  idea.updatedAt = nowIso();
+  saveIdea();
+  const up = await ensureUp("drive-app-builder");
+  if (!up.ok) return failBuild(`builder could not start: ${up.message}`);
+  const r = await httpRequest("POST", url, { prompt }, 600000);
+  if (r.status === 0) return failBuild(`builder request failed: ${r.error}`);
+  if (r.status >= 400) return failBuild(`builder returned ${r.status}: ${(r.text || "").slice(0, 300)}`);
+  // Persist generated files into the output store (the diagram's "Output: save").
+  const resp = r.json ?? r.text;
+  let savedTo = null;
+  if (resp && Array.isArray(resp.files) && resp.files.length) {
+    savedTo = path.join(OUTPUTS_DIR, id);
+    for (const f of resp.files) {
+      if (!f?.path || typeof f.content !== "string") continue;
+      const dest = path.join(savedTo, f.path);
+      if (!dest.startsWith(savedTo + path.sep)) continue; // path traversal guard
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, f.content, "utf8");
+    }
+  }
+  const success = resp && resp.status === "success";
+  // Post-build verification: the builder says "success" — prove it compiles
+  // before calling the idea built. Opt out with verify:false / --no-verify.
+  let verification = null;
+  if (success && verify && Array.isArray(resp.files) && resp.files.length) {
+    onLog("build returned success — verifying (export + npm install + npm run build in the builder's export dir; minutes)…");
+    idea.build.phase = "verifying";
+    saveIdea();
+    let lastPhase = null;
+    verification = await verifyBuilderBuild(resp.appName || idea.title, resp.files, {
+      onProgress: (p) => { // persist the verify job's phase (installing/building) so the dashboard can show it
+        if (p.phase === lastPhase) return;
+        lastPhase = p.phase;
+        idea.build.verification = { jobId: p.jobId, phase: p.phase, status: "running", at: nowIso() };
+        saveIdea();
+      },
+    });
+  }
+  // verified: true = compile passed, false = verify ran and did not pass,
+  // null = not verified (opt-out or nothing to verify → builder's word stands).
+  const verified = verification ? verification.ok : null;
+  idea.status = success && verified !== false ? "built" : "building";
+  idea.build = {
+    startedAt: idea.build?.startedAt || nowIso(), builder: "drive-app-builder",
+    phase: verification ? (verification.ok ? "verified" : "verify-failed") : "generated",
+    builderStatus: resp?.status ?? null, appName: resp?.appName ?? null,
+    savedTo, verification, response: resp,
+  };
+  idea.updatedAt = nowIso();
+  saveIdea();
+  remember(`${id} "${idea.title}" → ${idea.status} via drive-app-builder${resp?.appName ? ` (${resp.appName})` : ""}${verification ? `, verify ${verification.status}` : ", verify skipped"}`,
+    "belt", { tool: "drive-app-builder", kind: "build-outcome" });
+  const vNote = verification
+    ? `, verify: ${verification.status}${verification.ok ? "" : ` (${String(verification.error || verification.message || "see idea.build.verification.logTail").slice(0, 160)})`}`
+    : "";
+  return {
+    ok: success && verified !== false,
+    message: `${id} → drive-app-builder: ${resp?.status ?? "?"}${savedTo ? `, ${resp.files.length} files saved to ${savedTo}` : ""}${vNote} — idea status: ${idea.status}`,
+    savedTo, verification, response: resp,
+  };
+}
+
+/**
+ * Next idea to work on: among status "new", lowest complexity first
+ * (low < med < high, unknown/null last), tie-break oldest createdAt first.
+ */
+export function ideaNext() {
+  const rank = { low: 0, med: 1, medium: 1, high: 2 };
+  const cx = (i) => {
+    const v = String(i.complexity || "").toLowerCase();
+    return v in rank ? rank[v] : 3;
+  };
+  const candidates = loadIdeas().ideas
+    .filter((i) => i.status === "new")
+    .sort((a, b) => cx(a) - cx(b) || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+  return candidates[0] || null;
+}
+
+/**
+ * wish → action: the diagram's full path in one call. Routes the wish to the
+ * best tool, then acts where the belt can act generically:
+ * - drive-app-builder pick → creates an idea from the wish; autoBuild runs
+ *   buildIdea now (long: generation + compile verification), otherwise the
+ *   caller builds it (CLI dispatches it detached).
+ * - any other tool → returns the pick + why + a ready `belt call` hint; using
+ *   arbitrary tools is the harness's job, this hands it the decision.
+ */
+export async function doWish(wish, { useLlm = true, autoBuild = false, dryRun = false, tools } = {}) {
+  const routed = await routeWish(wish, { useLlm, tools });
+  if (!routed.tool) return { ok: true, routed, action: "none", message: "no belt tool fits this wish" };
+  const plan = routed.tool === "drive-app-builder"
+    ? { action: "idea-build", hint: `belt idea build <id> --async (build + compile-verify)` }
+    : { action: "manual", hint: `belt call ${routed.tool} <METHOD> <path> --start — see: belt info ${routed.tool}` };
+  if (dryRun || plan.action !== "idea-build")
+    return { ok: true, routed, ...plan, ...(dryRun ? { dryRun: true } : {}) };
+  const idea = addIdea({ title: wish, notes: `created by belt do — routed via ${routed.method}${routed.why ? `: ${routed.why}` : ""}` });
+  if (!autoBuild)
+    return { ok: true, routed, ...plan, ideaId: idea.id, message: `idea ${idea.id} created — dispatch with: belt idea build ${idea.id} --async` };
+  const build = await buildIdea(idea.id);
+  return { ok: build.ok, routed, ...plan, ideaId: idea.id, build };
+}
+
+// ------------------------------------------------------------- memory log
+
+export function remember(text, by = "belt", { tool = null, kind = null } = {}) {
+  fs.mkdirSync(STORE, { recursive: true });
+  const entry = { at: nowIso(), by, text };
+  if (tool) entry.tool = tool; // which tool the note is about (per-tool learnings)
+  if (kind) entry.kind = kind; // free-form label: learning | gotcha | decision | build-outcome …
+  fs.appendFileSync(MEMORY_FILE, JSON.stringify(entry) + "\n", "utf8");
+  let mirrored = false;
+  try {
+    const p0 = readJson(P0_MEMORY);
+    if (p0 && Array.isArray(p0.activityLog)) {
+      p0.activityLog.push({ timestamp: nowIso(), project: "live4ever-belt", action: "remember", text });
+      p0.updated = nowIso();
+      writeJson(P0_MEMORY, p0);
+      mirrored = true;
+    }
+  } catch { /* E: not mounted — hub-local copy is enough */ }
+  return { ok: true, mirrored };
+}
+
+export function memoryTail(n = 20, { tool = null } = {}) {
+  if (!fs.existsSync(MEMORY_FILE)) return [];
+  let entries = fs.readFileSync(MEMORY_FILE, "utf8").trim().split(/\r?\n/).filter(Boolean)
+    .map((l) => { try { return JSON.parse(l); } catch { return { text: l }; } });
+  if (tool) entries = entries.filter((e) => e.tool === tool); // filter before slice so old matches survive
+  return entries.slice(-n);
+}
+
+// ------------------------------------------------------------- output store
+
+export function saveOutput(name, content) {
+  fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+  const dest = path.resolve(OUTPUTS_DIR, String(name));
+  if (dest !== OUTPUTS_DIR && !dest.startsWith(OUTPUTS_DIR + path.sep))
+    throw new Error(`output name escapes the store: ${name}`);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  if (content != null) fs.writeFileSync(dest, content, "utf8");
+  return dest;
+}
+
+export const listOutputs = () => {
+  try { return fs.readdirSync(OUTPUTS_DIR); } catch { return []; }
+};

@@ -1,0 +1,39 @@
+{
+  "id": "prompt-enhancer",
+  "name": "Prompt Enhancer (APL)",
+  "path": "C:\\Dev\\Claude\\Projects\\APL\\prompt-enhancer",
+  "kind": "service",
+  "summary": "Multi-pass AI prompt enhancer: Intent -> Weakness -> Rewrite -> Score, with Persona/Magnitude/SoT transforms. NiceGUI studio + typer CLI.",
+  "capabilities": [
+    "enhance prompts via 4-pass pipeline (CLI: enhancer enhance \"...\")",
+    "REST API: GET /api/health, /api/runs, /api/sessions, /api/activity, POST /api/forward-to/{peer}",
+    "NiceGUI desktop studio on :8765",
+    "MCP client subpackage (can consume MCP servers)",
+    "service discovery via %APPDATA%\\swarm\\services.toml"
+  ],
+  "run": {
+    "cmd": ".venv\\Scripts\\enhancer.exe ui",
+    "port": 8765,
+    "open": "http://127.0.0.1:8765"
+  },
+  "health": "http://127.0.0.1:8765/api/health",
+  "requires": {
+    "venv": true
+  },
+  "docs": [
+    "CLAUDE.md",
+    "README.md",
+    "STATUS.md"
+  ],
+  "status": "runnable",
+  "tags": [
+    "prompts",
+    "llm",
+    "ui",
+    "rest"
+  ],
+  "notes": "Needs LM Studio on :1234. Frozen pipeline invariants in CLAUDE.md: Pass1->2 strictly serial; Pass4 before Magnitude/SoT; idle_timeout=120 on streams. ~369 tests: pytest.",
+  "test": {
+    "cmd": ".venv\\Scripts\\pytest.exe -q"
+  }
+}

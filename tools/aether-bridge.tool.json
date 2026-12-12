@@ -1,0 +1,35 @@
+{
+  "id": "aether-bridge",
+  "name": "Aether Bridge (MCP daemon)",
+  "path": "C:\\Dev\\Claude\\Projects\\aether-shunt-version-3",
+  "kind": "service",
+  "summary": "Zero-dep Node MCP bridge daemon: real shell/FS execution + mounts stdio MCP servers (mcp-servers.json) + autonomy/initiative engines. Token-authed.",
+  "capabilities": [
+    "HTTP routes /bridge/exec, /bridge/fs/read, /bridge/fs/write, /bridge/mcp/* on 127.0.0.1:4805",
+    "mounts external stdio MCP servers via bridge/mcp-servers.json (appbuilder, agent-tools, test, and now live4ever-belt)",
+    "token auth via bridge/data/token.txt",
+    "hosts autonomy + initiative engines (daemon keeps running headless)"
+  ],
+  "run": {
+    "cmd": "bridge\\start-bridge.bat",
+    "port": 4805
+  },
+  "health": "http://127.0.0.1:4805",
+  "requires": {
+    "node_modules": true
+  },
+  "docs": [
+    "HANDOFF_README.md",
+    "bridge/README.md"
+  ],
+  "status": "runnable",
+  "tags": [
+    "mcp",
+    "daemon",
+    "autonomy"
+  ],
+  "notes": "This is the belt's most important integration seam: any MCP server added to bridge/mcp-servers.json becomes visible to Aether Shunt.",
+  "test": {
+    "cmd": "npx vitest run bridge/initiative-core.test.js"
+  }
+}

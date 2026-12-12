@@ -1,0 +1,37 @@
+{
+  "id": "drive-app-builder",
+  "name": "Drive App Builder (remix v3)",
+  "path": "C:\\Dev\\Claude\\Projects\\remix_-drive-app-builder-3 (1)",
+  "kind": "service",
+  "summary": "Local-first AI app factory: spec ingestion -> Kanban tasks -> build -> auto-repair loop (<=3 rounds) -> export/ZIP -> Tauri packaging. AI via LM Studio/Ollama, zero cloud.",
+  "capabilities": [
+    "REST on 127.0.0.1:3210: /api/analyze-spec, /api/build-task, /api/finish-task, /api/request, /api/repair-build, /api/export-app, /api/package-app, /api/monitor, /api/health",
+    "module.json declarative manifest (consumed by the Aether bridge)",
+    "regression suite: npm run harness (~26 specimens, never binds 3210)",
+    "generated-apps/ holds previously built apps"
+  ],
+  "run": {
+    "cmd": "set PORT=3210&& npx tsx server.ts",
+    "port": 3210,
+    "open": "http://localhost:3210"
+  },
+  "health": "http://127.0.0.1:3210/api/health",
+  "requires": {
+    "node_modules": true
+  },
+  "docs": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "harness/"
+  ],
+  "status": "runnable",
+  "tags": [
+    "app-builder",
+    "rest",
+    "codegen"
+  ],
+  "notes": "Port 3210 is FROZEN (Aether bridge expects it). tsc --noEmit passes. Server needs manual restart after server.ts edits (tsx, no watch). README.md is stale boilerplate — trust AGENTS.md.",
+  "test": {
+    "cmd": "npm run harness"
+  }
+}

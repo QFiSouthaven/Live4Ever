@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Momentum Ticker — Time flows. Motivation follows.">
+  <meta name="theme-color" content="#0f172a">
+  <title>Momentum Ticker</title>
+
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- Tailwind Dark Mode Configuration -->
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            slate: {
+              950: '#020617',
+              850: '#0f172a',
+              750: '#1e293b',
+              650: '#334155',
+            }
+          },
+          fontFamily: {
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+          },
+        },
+      },
+    }
+  </script>
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <!-- Theme Toggle Button -->
+  <button class='toggle-theme-btn' onclick='toggleTheme()'>Toggle Theme</button>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center antialiased">
+  <div id="app" class="w-full max-w-md px-4 sm:px-6 lg:px-8">
+    <!-- Content will be rendered here by the app -->
+  </div>
+</body>
+</html>

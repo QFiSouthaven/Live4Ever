@@ -1,0 +1,436 @@
+#!/usr/bin/env node
+/**
+ * belt.mjs — Live4Ever Tool Belt CLI (thin layer over lib.mjs)
+ *
+ *   belt list [--json] | info <id> | start <id|--all> | stop <id|--all> | status [--json] | doctor
+  belt watch [secs] :: live one-line status loop
+  belt backup :: snapshot hub state to backups/belt-<timestamp>/
+ *   belt logs <id> [n]
+ *   belt call <tool-id> <METHOD> <path> [json-body|@file.json]
+ *   belt llm "prompt" [--model name] [--system "..."] [--max-tokens N]
+ *   belt idea add "title" [--complexity X] [--mvp "..."] [--eta X] [--notes "..."]
+ *   belt idea list | next | show <id> | link <id> <tool> <action> | status <id> <state>
+ *   belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
+ *   belt output save <name> [file] | list | copy <name>
+ *   belt json
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import * as lib from "./lib.mjs";
+
+const pad = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
+
+function parseFlags(arr) {
+  const out = {};
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i].startsWith("--")) out[arr[i].slice(2)] = arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[++i] : true;
+  }
+  return out;
+}
+
+// Detached `belt idea build <id>` dispatch (shared by `idea build --async` and `belt do`).
+function dispatchBuild(id, extraArgs = []) {
+  fs.mkdirSync(lib.LOGS_DIR, { recursive: true });
+  const logPath = path.join(lib.LOGS_DIR, `build-${id}.log`);
+  const fd = fs.openSync(logPath, "a");
+  const child = spawn(process.execPath, [path.join(lib.HUB, "belt.mjs"), "idea", "build", id, ...extraArgs],
+    { cwd: lib.HUB, detached: true, stdio: ["ignore", fd, fd], windowsHide: true });
+  child.unref(); fs.closeSync(fd);
+  return child.pid;
+}
+
+const commands = {
+  async list(args) {
+    const rows = await lib.listToolsStatus();
+    if (parseFlags(args || []).json) { console.log(JSON.stringify(rows, null, 2)); return; }
+    console.log(`Live4Ever tool belt — ${rows.length} tools\n`);
+    console.log(`${pad("ID", 18)} ${pad("STATUS", 10)} ${pad("PORT", 6)} ${pad("KIND", 10)} SUMMARY`);
+    console.log("-".repeat(104));
+    for (const r of rows)
+      console.log(`${pad(r.id, 18)} ${pad(r.status, 10)} ${pad(String(r.port ?? "-"), 6)} ${pad(r.kind || "-", 10)} ${r.summary || ""}`);
+  },
+  info([id]) {
+    const t = lib.findTool(id);
+    if (!t) { console.error(`no tool with id "${id}". Try: belt list`); process.exitCode = 1; return; }
+    console.log(JSON.stringify(t, null, 2));
+  },
+  async start([id]) {
+    if (id === "--all") {
+      for (const r of await lib.startAll()) console.log(`${r.ok ? "[ok]  " : "[skip]"} ${r.id}: ${r.message}`);
+      return;
+    }
+    const r = await lib.startTool(id);
+    console.log(r.message);
+    if (r.open) console.log(`open: ${r.open}`);
+    if (!r.ok) process.exitCode = 1;
+  },
+  async stop([id]) {
+    if (id === "--all") {
+      const rs = await lib.stopAll();
+      if (!rs.length) { console.log("nothing tracked as running"); return; }
+      for (const r of rs) console.log(`${r.ok ? "[ok]  " : "[!!]  " } ${r.id}: ${r.message}`);
+      return;
+    }
+    const r = await lib.stopTool(id);
+    console.log(r.message);
+    if (!r.ok) process.exitCode = 1;
+  },
+  async open([id]) {
+    const t = lib.findTool(id);
+    if (!t) { console.error(`no tool "${id}"`); process.exitCode = 1; return; }
+    const url = t.run?.open || (t.run?.port ? `http://127.0.0.1:${t.run.port}` : t.health);
+    if (!url) { console.error(`tool "${id}" has no URL to open`); process.exitCode = 1; return; }
+    if (t.run?.port && !(await lib.portOpen(t.run.port))) {
+      console.log(`:${t.run.port} is closed — starting ${id} first`);
+      const s = await lib.startTool(id);
+      if (!s.ok) { console.error(s.message); process.exitCode = 1; return; }
+      for (let i = 0; i < 30 && !(await lib.portOpen(t.run.port)); i++) await new Promise((r) => setTimeout(r, 1000));
+    }
+    spawn(`start "" "${url}"`, { shell: true, stdio: "ignore", windowsHide: true });
+    console.log(`opened ${url}`);
+  },
+  backup() {
+    const { dest, copied } = lib.backupHub();
+    console.log(`backed up to ${dest}\n  included: ${copied.join(", ")}`);
+  },
+  async watch(args) {
+    const secs = Math.max(2, Number(args[0]) || 5);
+    console.log(`watching every ${secs}s — Ctrl+C to stop\n`);
+    for (;;) {
+      const s = await lib.statusAll();
+      const line = (b) => `${b.up ? "▲" : "▾"}${b.label}`;
+      const tools = s.tools.map((t) => `${t.running ? "●" : "○"}${t.id}`).join(" ");
+      const ts = new Date().toLocaleTimeString();
+      console.log(`[${ts}] ${s.backends.map(line).join("  ")}  |  ${tools}`);
+      await new Promise((r) => setTimeout(r, secs * 1000));
+    }
+  },
+  async status(args) {
+    const s = await lib.statusAll();
+    if (parseFlags(args || []).json) { console.log(JSON.stringify(s, null, 2)); return; }
+    console.log("LLM backends:");
+    for (const b of s.backends)
+      console.log(`  ${b.up ? "[up]  " : "[down]"} ${b.label} ${b.url}${b.up ? "" : " — " + b.detail}`);
+    console.log("\nTools:");
+    for (const t of s.tools)
+      console.log(`  ${t.running ? "[run]" : "[off]"} ${pad(t.id, 18)} ${t.detail ?? ""}`);
+  },
+  async doctor(args) {
+    const results = await lib.doctorAll();
+    if (args.includes("--json")) { console.log(JSON.stringify({ checked: results.length, problems: results.filter((r) => !r.ok).length, results }, null, 2)); return; }
+    let problems = 0;
+    console.log(`doctor: checking ${results.length} tools\n`);
+    for (const r of results) {
+      if (r.ok) { console.log(`  [ok] ${r.id}`); continue; }
+      problems += r.issues.length;
+      console.log(`  [!] ${r.id}`);
+      for (const i of r.issues) console.log(`      - ${i}`);
+    }
+    console.log(`\ndoctor: ${problems} issue(s) found`);
+    if (problems) process.exitCode = 1;
+  },
+  async idea(args) {
+    const sub = args[0];
+    if (sub === "add") {
+      const opt = parseFlags(args.slice(2));
+      if (!args[1] || args[1].startsWith("--")) { console.error('usage: belt idea add "title" [--complexity low|med|high] [--mvp "..."] [--eta "2h"]'); process.exitCode = 1; return; }
+      const i = lib.addIdea({ title: args[1], ...opt });
+      console.log(`saved ${i.id}: ${i.title}`);
+    } else if (sub === "list") {
+      const ideas = lib.loadIdeas().ideas;
+      if (!ideas.length) { console.log('no ideas yet — belt idea add "..."'); return; }
+      for (const i of ideas)
+        console.log(`${pad(i.id, 14)} [${pad(i.status, 8)}] ${i.title}${i.complexity ? `  (cx:${i.complexity}${i.eta ? `, eta:${i.eta})` : ")"}` : ""}`);
+    } else if (sub === "next") {
+      const i = lib.ideaNext();
+      if (!i) { console.log('no ideas with status "new" — belt idea add "..."'); return; }
+      console.log(`${i.id}  [${i.status}]  ${i.title}`);
+      console.log(`  complexity: ${i.complexity ?? "?"}${i.eta ? `   eta: ${i.eta}` : ""}`);
+      if (i.mvp) console.log(`  mvp: ${i.mvp}`);
+      if (i.notes) console.log(`  notes: ${i.notes}`);
+      const acts = i.linkedActions || [];
+      if (!acts.length) console.log("  linked actions: (none)");
+      else {
+        console.log("  linked actions:");
+        for (const a of acts) console.log(`    - ${a.tool}:${a.action} (${a.linkedAt})`);
+      }
+    } else if (sub === "show") {
+      const i = lib.loadIdeas().ideas.find((x) => x.id === args[1]);
+      if (!i) { console.error("no such idea"); process.exitCode = 1; return; }
+      console.log(JSON.stringify(i, null, 2));
+    } else if (sub === "link") {
+      if (!args[1] || !args[2]) { console.error("usage: belt idea link <idea-id> <tool-id> [action]"); process.exitCode = 1; return; }
+      const i = lib.linkIdea(args[1], args[2], args[3] || "use");
+      if (!i) { console.error("usage: belt idea link <idea-id> <tool-id> <action>"); process.exitCode = 1; return; }
+      console.log(`linked ${args[2]}:${args[3] || "use"} -> ${i.id}`);
+    } else if (sub === "build") {
+      if (!args[1]) { console.error("usage: belt idea build <idea-id> [--dry-run] [--async] [--no-verify]"); process.exitCode = 1; return; }
+      const dryRun = args.includes("--dry-run");
+      const noVerify = args.includes("--no-verify");
+      if (args.includes("--async") && !dryRun) {
+        const pid = dispatchBuild(args[1], noVerify ? ["--no-verify"] : []);
+        console.log(`build dispatched (pid ${pid}) — watch: belt idea show ${args[1]} | type: belt logs build-${args[1]} 100`);
+        return;
+      }
+      if (!dryRun) console.log(`handing to drive-app-builder (full local build${noVerify ? "" : " + compile verification"} — minutes; Ctrl+C aborts, idea stays unchanged)…`);
+      const r = await lib.buildIdea(args[1], { dryRun, verify: !noVerify, onLog: (m) => console.log(m) });
+      if (!r.ok) { console.error(r.message); process.exitCode = 1; return; }
+      if (r.dryRun && r.via === "linkedActions") {
+        console.log(`dry run — would execute ${r.actions.length} linked action(s):\n--- prompt ---\n${r.prompt}\n--------------`);
+        for (const a of r.actions) console.log(`  ${a.tool} : ${a.action}${a.rest ? "  [REST POST]" : "  [manual]"}`);
+      } else if (r.dryRun) {
+        console.log(`dry run — would POST to ${r.target}:\n--- prompt ---\n${r.prompt}\n--------------`);
+      } else {
+        console.log(r.message);
+        if (r.response) console.log(JSON.stringify(r.response, null, 2).slice(0, 2000));
+      }
+    } else if (sub === "export") {
+      const dest = args[1] || path.join(lib.OUTPUTS_DIR, "ideas-export.json");
+      fs.mkdirSync(path.dirname(path.resolve(dest)), { recursive: true });
+      fs.writeFileSync(dest, JSON.stringify(lib.loadIdeas(), null, 2) + "\n");
+      console.log(`exported ${lib.loadIdeas().ideas.length} ideas -> ${dest}`);
+    } else if (sub === "import") {
+      if (!args[1] || !fs.existsSync(args[1])) { console.error("usage: belt idea import <file.json>"); process.exitCode = 1; return; }
+      let incoming;
+      try { incoming = JSON.parse(fs.readFileSync(args[1], "utf8")); }
+      catch { console.error(`${args[1]} is not valid JSON`); process.exitCode = 1; return; }
+      if (!Array.isArray(incoming.ideas)) { console.error("file has no ideas[] array"); process.exitCode = 1; return; }
+      const store = lib.loadIdeas();
+      const have = new Set(store.ideas.map((i) => i.id));
+      let added = 0, skipped = 0;
+      for (const i of incoming.ideas) {
+        // Entries without a string id brick `belt idea list` (pad(i.id)) and
+        // make linkIdea/setIdeaStatus find() the wrong idea — refuse them.
+        if (!i || typeof i.id !== "string") { skipped++; continue; }
+        if (typeof i.title !== "string") i.title = "";
+        if (!i.status) i.status = "new";
+        if (!have.has(i.id)) { store.ideas.push(i); added++; }
+      }
+      lib.writeJson(lib.IDEAS_FILE, store);
+      console.log(`imported ${added} new idea(s) (${incoming.ideas.length - added - skipped} already present${skipped ? `, ${skipped} skipped: missing id` : ""})`);
+    } else if (sub === "status") {
+      const i = lib.setIdeaStatus(args[1], args[2] || "noted");
+      if (!i) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
+      console.log(`${i.id} -> ${i.status}`);
+    } else console.log("usage: belt idea add|list|next|show|link|status ...");
+  },
+  async logs([id, n]) {
+    if (!id) { console.error("usage: belt logs <id> [n]"); process.exitCode = 1; return; }
+    const p = lib.toolLogPath(id);
+    if (!fs.existsSync(p)) { console.log(`no log yet for "${id}" (${p}) — start it with: belt start ${id}`); return; }
+    const tail = await lib.tailLog(id, Number(n) || 40);
+    if (!tail) { console.log(`log exists but is empty: ${p}`); return; }
+    const lines = tail.split("\n");
+    console.log(`# ${p} — last ${lines.length} line(s)\n`);
+    for (const l of lines) console.log(l);
+  },
+  async route(args) {
+    const noLlm = args.includes("--no-llm");
+    const wish = args.filter((a) => !a.startsWith("--")).join(" ");
+    if (!wish) { console.error('usage: belt route "what I want to do" [--no-llm]'); process.exitCode = 1; return; }
+    const r = await lib.routeWish(wish, { useLlm: !noLlm });
+    console.log(`pick: ${r.tool ?? "(none)"}  [${r.method}${r.model ? ` via ${r.model}` : ""}]`);
+    if (r.why) console.log(`why:  ${r.why}`);
+    if (r.llmNote) console.log(`note: ${r.llmNote}`);
+    if (r.alternatives?.length) console.log(`alts: ${r.alternatives.join(", ")}`);
+    if (r.ranked?.length) {
+      console.log("\nlexical ranking:");
+      for (const x of r.ranked.slice(0, 5)) console.log(`  ${String(x.score).padStart(3)}  ${pad(x.id, 18)} ${x.hits.join(",")}`);
+    }
+    if (!r.tool) { console.error("no tool matched — belt list to see the catalog"); process.exitCode = 1; }
+  },
+  async do(args) {
+    const dryRun = args.includes("--dry-run");
+    const wish = args.filter((a) => !a.startsWith("--")).join(" ");
+    if (!wish) { console.error('usage: belt do "what I want" [--dry-run] [--no-llm] [--no-build]'); process.exitCode = 1; return; }
+    const r = await lib.doWish(wish, { useLlm: !args.includes("--no-llm"), dryRun });
+    console.log(`wish: "${wish}"`);
+    console.log(`pick: ${r.routed.tool ?? "(none)"}  [${r.routed.method}${r.routed.model ? ` via ${r.routed.model}` : ""}]`);
+    if (r.routed.why) console.log(`why:  ${r.routed.why}`);
+    if (r.action === "none") { console.error("nothing fits this wish — belt list to see the catalog"); process.exitCode = 1; return; }
+    if (dryRun) { console.log(`dry run — plan: ${r.action} — ${r.hint}`); return; }
+    if (r.action === "idea-build") {
+      if (args.includes("--no-build")) { console.log(`idea ${r.ideaId} created (not built) — ${r.hint}`); return; }
+      const pid = dispatchBuild(r.ideaId);
+      console.log(`idea ${r.ideaId} created; build dispatched (pid ${pid}) — watch: belt idea show ${r.ideaId} | type: belt logs build-${r.ideaId} 100`);
+    } else console.log(`manual: ${r.hint}`);
+  },
+  async call(raw) {
+    let autoStart = false, save = null;
+    const args = [];
+    for (let i = 0; i < raw.length; i++) {
+      const a = raw[i];
+      if (a === "--start") { autoStart = true; continue; }
+      if (a === "--save") { save = raw[i + 1] && !raw[i + 1].startsWith("--") ? raw[++i] : true; continue; }
+      args.push(a);
+    }
+    const [id, method, p, body] = args;
+    if (!id || !method) { console.error("usage: belt call <tool-id> <METHOD> <path> [json-body|@file.json] [--start] [--save [name]]"); process.exitCode = 1; return; }
+    const r = await lib.restCall(id, method, p ?? "/", body, { autoStart });
+    if (r.status == null) { console.error(r.message); process.exitCode = 1; return; }
+    console.log(`${r.method} ${r.url} -> ${r.status} ${r.statusText}`.trimEnd());
+    if (r.body != null && r.body !== "")
+      console.log(typeof r.body === "string" ? r.body : JSON.stringify(r.body, null, 2));
+    if (save && r.body != null && r.body !== "") {
+      const rawName = typeof save === "string" ? save
+        : `call-${id}-${String(method).toLowerCase()}${p || "/"}-${lib.nowIso().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+      // Query strings/paths can carry Windows-invalid chars (?, *, ", |…) —
+      // they must not reach writeFileSync via saveOutput.
+      const name = rawName.replace(/[<>:"|?*\\/]/g, "-");
+      console.log("saved -> " + lib.saveOutput(name, typeof r.body === "string" ? r.body : JSON.stringify(r.body, null, 2)));
+    }
+    if (r.status >= 400) process.exitCode = 1;
+  },
+  async llm(args) {
+    const prompt = args[0];
+    if (!prompt) { console.error('usage: belt llm "prompt" [--model name] [--system "..."] [--max-tokens N]'); process.exitCode = 1; return; }
+    const opt = parseFlags(args.slice(1));
+    const r = await lib.llmChat(prompt, {
+      model: typeof opt.model === "string" ? opt.model : undefined,
+      system: typeof opt.system === "string" ? opt.system : undefined,
+      maxTokens: opt["max-tokens"] ? Number(opt["max-tokens"]) : undefined,
+    });
+    if (!r.ok) { console.error(r.message); process.exitCode = 1; return; }
+    console.log(r.text);
+  },
+  remember(args) {
+    const flag = (name) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? { i, v: args[i + 1] } : null; };
+    const t = flag("--tool"), k = flag("--kind");
+    const text = args.filter((_, i) => (t ? i !== t.i && i !== t.i + 1 : true) && (k ? i !== k.i && i !== k.i + 1 : true)).join(" ");
+    if (!text) { console.error('usage: belt remember "text" [--tool id] [--kind label]'); process.exitCode = 1; return; }
+    const r = lib.remember(text, "belt", { tool: t?.v || null, kind: k?.v || null });
+    console.log(`remembered${t?.v ? ` [tool:${t.v}]` : ""}${k?.v ? ` [kind:${k.v}]` : ""}${r.mirrored ? " (mirrored to P0 memory hub)" : ""}.`);
+  },
+  memory(args) {
+    const flag = (name) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? { i, v: args[i + 1] } : null; };
+    const g = flag("--grep"), t = flag("--tool");
+    const skip = new Set();
+    for (const f of [g, t]) if (f) { skip.add(f.i); skip.add(f.i + 1); }
+    const n = Number(args.filter((a, i) => !skip.has(i))[0]) || (g || t ? 1000 : 20);
+    let entries = lib.memoryTail(n, { tool: t?.v || null });
+    if (g) entries = entries.filter((e) => String(e.text || "").toLowerCase().includes(g.v.toLowerCase()));
+    if (!entries.length) { console.log(g || t ? `no memory entries matching filters` : "memory log is empty"); return; }
+    for (const e of entries) console.log(`[${e.at}]${e.tool ? ` [${e.tool}]` : ""}${e.kind ? ` (${e.kind})` : ""} ${e.text}`);
+  },
+  output(args) {
+    const sub = args[0];
+    if (sub === "save") {
+      if (!args[1]) { console.error("usage: belt output save <name> [source-file]"); process.exitCode = 1; return; }
+      let content = args.slice(2).join(" ") + "\n";
+      if (args[2] && fs.existsSync(args[2])) content = fs.readFileSync(args[2], "utf8");
+      console.log("saved -> " + lib.saveOutput(args[1], content));
+    } else if (sub === "list") {
+      const files = lib.listOutputs();
+      if (!files.length) { console.log("no outputs yet"); return; }
+      for (const f of files) console.log("  " + f);
+    } else if (sub === "copy") {
+      const src = path.join(lib.OUTPUTS_DIR, args[1] || "");
+      if (!fs.existsSync(src)) { console.error("no such output"); process.exitCode = 1; return; }
+      console.log(src);
+    } else console.log("usage: belt output save|list|copy ...");
+  },
+  add(args) {
+    const r = spawnSync(process.execPath, [path.join(lib.HUB, "scripts", "belt-add.mjs"), ...args], { stdio: "inherit" });
+    process.exitCode = r.status ?? 1;
+  },
+  serve() {
+    // foreground dashboard — Ctrl+C to stop
+    const r = spawnSync(process.execPath, [path.join(lib.HUB, "serve.mjs")], { stdio: "inherit" });
+    process.exitCode = r.status ?? 1;
+  },
+  async test([id]) {
+    if (id === "--all") {
+      const tools = lib.loadTools().filter((t) => t.test?.cmd);
+      console.log(`running ${tools.length} tool suites (this can take minutes)…\n`);
+      const results = [];
+      for (const t of tools) {
+        const cwd = path.resolve(lib.HUB, t.path, t.test.cwd || ".");
+        const r = spawnSync(t.test.cmd, { cwd, shell: true, encoding: "utf8" });
+        const tail = (r.stdout || r.stderr || "").trim().split(/\r?\n/).slice(-1)[0] || "";
+        results.push({ id: t.id, ok: r.status === 0, tail });
+        console.log(`${r.status === 0 ? "✅" : "❌"} ${t.id}: ${tail}`);
+      }
+      const bad = results.filter((x) => !x.ok).length;
+      console.log(`\n${results.length - bad}/${results.length} suites green`);
+      lib.writeJson(path.join(lib.STORE, "test-results.json"), { at: lib.nowIso(), green: results.length - bad, total: results.length, results });
+      process.exitCode = bad ? 1 : 0;
+      return;
+    }
+    if (id) {
+      const t = lib.findTool(id);
+      if (!t) { console.error(`no tool "${id}"`); process.exitCode = 1; return; }
+      if (!t.test?.cmd) { console.error(`tool "${id}" has no test.cmd — add one to ${t.__file}`); process.exitCode = 1; return; }
+      const cwd = path.resolve(lib.HUB, t.path, t.test.cwd || ".");
+      console.log(`running ${id} tests: ${t.test.cmd}  (cwd: ${cwd})\n`);
+      const r = spawnSync(t.test.cmd, { cwd, shell: true, stdio: "inherit" });
+      console.log(`\n${id} tests exit ${r.status}`);
+      process.exitCode = r.status ?? 1;
+      return;
+    }
+    const r = spawnSync(process.execPath, ["--test", path.join(lib.HUB, "test", "belt.test.mjs")], { stdio: "inherit" });
+    process.exitCode = r.status ?? 1;
+  },
+  async report() {
+    const s = await lib.statusAll();
+    const d = await lib.doctorAll();
+    const ideas = lib.loadIdeas().ideas;
+    const lines = [
+      `# Belt report — ${new Date().toLocaleString()}`,
+      ``,
+      `## Backends`,
+      ...s.backends.map((b) => `- ${b.up ? "UP" : "DOWN"} ${b.label} (${b.detail})`),
+      ``,
+      `## Tools`,
+      ...s.tools.map((t) => `- ${t.running ? "running" : "off"} ${t.id}${t.detail ? ` — ${t.detail}` : ""}`),
+      ``,
+      `## Doctor`,
+      ...d.map((r) => r.ok ? `- ok ${r.id}` : `- **${r.id}**: ${r.issues.join("; ")}`),
+      ``,
+      ...(fs.existsSync(path.join(lib.STORE, "test-results.json"))
+        ? (() => {
+            const tr = lib.readJson(path.join(lib.STORE, "test-results.json"));
+            return [`## Tool suites (last run ${tr.at})`, ...tr.results.map((r) => `- ${r.ok ? "✅" : "❌"} ${r.id}: ${r.tail}`), ``];
+          })()
+        : []),
+      `## Ideas (${ideas.filter((i) => i.status === "new").length} new / ${ideas.length} total)`,
+      ...ideas.map((i) => `- [${i.status}] ${i.title}${i.complexity ? ` (${i.complexity}, ${i.eta || "?"})` : ""}`),
+      ``,
+      `## Recent memory`,
+      ...lib.memoryTail(5).map((e) => `- ${e.at}: ${e.text}`),
+      ``,
+    ];
+    const dest = lib.saveOutput(`report-${lib.nowIso().slice(0, 10)}.md`, lines.join("\n"));
+    console.log(dest);
+  },
+  json() {
+    console.log(JSON.stringify({
+      generatedAt: lib.nowIso(),
+      tools: lib.loadTools(),
+      ideas: lib.loadIdeas().ideas,
+      backends: lib.BACKENDS,
+    }, null, 2));
+  },
+};
+
+const [cmd, ...rest] = process.argv.slice(2);
+if (Object.prototype.hasOwnProperty.call(commands, cmd)) await commands[cmd](rest);
+else console.log(`belt — Live4Ever tool belt
+
+usage:
+  belt list [--json] | info <id> | start <id|--all> | stop <id|--all> | status [--json] | doctor
+  belt watch [secs] :: live one-line status loop
+  belt backup :: snapshot hub state to backups/belt-<timestamp>/
+  belt logs <id> [n]
+  belt call <tool-id> <METHOD> <path> [json-body|@file.json] [--start] [--save [name]]
+  belt route "what I want to do" [--no-llm]   :: wish -> best tool (LLM-assisted, lexical fallback)
+  belt do "what I want" [--dry-run] [--no-llm] [--no-build]  :: wish -> route -> idea + detached build (app-builder) or call hint
+  belt llm "prompt" [--model name] [--system "..."] [--max-tokens N]
+  belt idea add "title" [--complexity X] [--mvp "..."] [--eta X]
+  belt idea list | next | show <id> | link <id> <tool> <action> | status <id> <state> | build <id> [--dry-run] [--async] [--no-verify]
+  belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
+  belt output save <name> [file] | list | copy <name>
+  belt add <path> [--id slug] [--port N] [--write]  :: draft a manifest for a new project
+  belt serve   :: web dashboard on :4810 (foreground)
+  belt test [<id>|--all] :: self-test, one tool's suite, or all suites
+  belt json`);

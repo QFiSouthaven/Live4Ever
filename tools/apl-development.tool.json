@@ -1,0 +1,34 @@
+{
+  "id": "apl-development",
+  "name": "Development (APL)",
+  "path": "C:\\Dev\\Claude\\Projects\\APL\\development",
+  "kind": "service",
+  "summary": "LLM code builder from the APL umbrella. Third sibling next to prompt-enhancer and round-robin.",
+  "capabilities": [
+    "REST: GET /api/health, /api/peers",
+    "code generation tasks against LM Studio"
+  ],
+  "run": {
+    "cmd": ".venv\\Scripts\\python.exe app.py",
+    "port": 8767,
+    "open": "http://127.0.0.1:8767"
+  },
+  "health": "http://127.0.0.1:8767/api/health",
+  "requires": {
+    "venv": true
+  },
+  "docs": [
+    "README.md",
+    "STATUS.md"
+  ],
+  "status": "runnable",
+  "tags": [
+    "llm",
+    "codegen",
+    "rest"
+  ],
+  "notes": "Needs LM Studio on :1234. 25 tests: pytest.",
+  "test": {
+    "cmd": ".venv\\Scripts\\pytest.exe -q"
+  }
+}

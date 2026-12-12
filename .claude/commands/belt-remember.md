@@ -1,0 +1,1 @@
+Persist to belt memory: run `node belt.mjs remember "<condensed version of: $ARGUMENTS>"`. Keep the stored line under 200 chars, factual, with any tool ids/paths intact. Confirm it was mirrored to the P0 hub (the command says so).

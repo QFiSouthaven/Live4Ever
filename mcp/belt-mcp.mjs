@@ -1,0 +1,168 @@
+#!/usr/bin/env node
+/**
+ * belt-mcp.mjs — MCP (Model Context Protocol) server for the Live4Ever tool belt.
+ *
+ * Zero dependencies, stdio transport (newline-delimited JSON-RPC 2.0).
+ * Lets any MCP-capable harness (Claude Code, Aether Shunt's bridge, AnythingLLM…)
+ * discover, launch and health-check every tool in the belt, and use the
+ * shared idea / memory / output stores.
+ *
+ * Register in Claude Code (.mcp.json at hub root — already done) or in
+ * Aether Shunt's bridge/mcp-servers.json.
+ */
+import readline from "node:readline";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import * as lib from "../lib.mjs";
+
+const HUB = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+const PROTOCOL = "2024-11-05";
+const SERVER_INFO = { name: "live4ever-belt", version: "1.0.0" };
+
+const TOOLS = [
+  { name: "belt_list", description: "List every tool in the Live4Ever belt with live running status.", inputSchema: { type: "object", properties: {} } },
+  { name: "belt_info", description: "Full manifest for one tool: paths, capabilities, run command, docs, ports.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "belt_start", description: "Launch a tool (detached). Returns pid and any URL to open.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "belt_stop", description: "Stop a tool that was started via belt_start.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "belt_status", description: "Health-check all LLM backends (LM Studio, Ollama) and all belt tools.", inputSchema: { type: "object", properties: {} } },
+  { name: "belt_doctor", description: "Static checks per tool: paths exist, deps installed, ports free.", inputSchema: { type: "object", properties: {} } },
+  { name: "idea_add", description: "Capture a creative idea with optional complexity/mvp/eta fields.", inputSchema: { type: "object", properties: { title: { type: "string" }, notes: { type: "string" }, complexity: { type: "string", enum: ["low", "med", "high"] }, mvp: { type: "string" }, eta: { type: "string" } }, required: ["title"] } },
+  { name: "idea_list", description: "List captured ideas.", inputSchema: { type: "object", properties: {} } },
+  { name: "idea_link", description: "Link an actionable step (tool + action) onto an idea — the belt's 'link able actions'.", inputSchema: { type: "object", properties: { id: { type: "string" }, tool: { type: "string" }, action: { type: "string" } }, required: ["id", "tool"] } },
+  { name: "idea_status", description: "Set an idea's status: new|noted|building|built|dropped.", inputSchema: { type: "object", properties: { id: { type: "string" }, status: { type: "string" } }, required: ["id", "status"] } },
+  { name: "remember", description: "Append a note to the shared memory log (mirrored to the P0 Root Memory Hub when E: is mounted). Optionally tag with tool (which belt tool the note is about) and kind (learning|gotcha|decision|build-outcome|…) so learnings are queryable via belt memory --tool <id>.", inputSchema: { type: "object", properties: { text: { type: "string" }, tool: { type: "string" }, kind: { type: "string" } }, required: ["text"] } },
+  { name: "memory_tail", description: "Read the most recent memory-log entries.", inputSchema: { type: "object", properties: { n: { type: "number" } } } },
+  { name: "output_save", description: "Save a text artifact into the belt's output store.", inputSchema: { type: "object", properties: { name: { type: "string" }, content: { type: "string" } }, required: ["name", "content"] } },
+  { name: "output_list", description: "List saved outputs.", inputSchema: { type: "object", properties: {} } },
+  { name: "belt_call", description: "Call any belt tool's REST API by id, without knowing its port. E.g. id=drive-app-builder, method=POST, path=/api/request, body={...}. Set autoStart=true to launch the tool and wait for its port if it is down.", inputSchema: { type: "object", properties: { id: { type: "string" }, method: { type: "string" }, path: { type: "string" }, body: { type: "object" }, autoStart: { type: "boolean" } }, required: ["id", "method", "path"] } },
+  { name: "belt_route", description: "Route a free-form wish to the best belt tool (the diagram's 'tool selection'). LLM-assisted pick validated against the catalog, deterministic lexical fallback. Returns {tool, why, method, ranked}.", inputSchema: { type: "object", properties: { wish: { type: "string" }, useLlm: { type: "boolean" } }, required: ["wish"] } },
+  { name: "belt_ensure_up", description: "Start a tool if it is down and wait until its port/health answers. The autonomy primitive — call before belt_call when unsure.", inputSchema: { type: "object", properties: { id: { type: "string" }, timeoutMs: { type: "number" } }, required: ["id"] } },
+  { name: "belt_llm", description: "One-shot chat completion: tries a model ladder on LM Studio (:1234), falls back to Ollama (:11434); returns the text plus the backend that served it.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, model: { type: "string" }, system: { type: "string" } }, required: ["prompt"] } },
+  { name: "belt_logs", description: "Tail the captured log of a tool started via belt_start.", inputSchema: { type: "object", properties: { id: { type: "string" }, n: { type: "number" } }, required: ["id"] } },
+  { name: "idea_next", description: "Pick the next actionable idea (status=new, lowest complexity first) with its linked actions.", inputSchema: { type: "object", properties: {} } },
+  { name: "idea_build", description: "Hand an idea to the drive-app-builder (starts it if needed, POSTs to /api/request). Long-running; use dryRun=true to preview the prompt. By default the generated app is exported and compile-verified (npm install + npm run build via the builder's verify-build job) and only marked 'built' if verification passes; pass verify=false to skip.", inputSchema: { type: "object", properties: { id: { type: "string" }, dryRun: { type: "boolean" }, verify: { type: "boolean" } }, required: ["id"] } },
+  { name: "belt_add", description: "Draft a tool manifest by scanning a project directory. Dry-run by default (returns draft + evidence, writes nothing); pass write=true to create tools/<id>.tool.json — it refuses id/file collisions and never overwrites, so registering a tool is safe to retry.", inputSchema: { type: "object", properties: { path: { type: "string" }, id: { type: "string" }, port: { type: "number" }, write: { type: "boolean" } }, required: ["path"] } },
+  { name: "belt_do", description: "One-shot wish → action (the full diagram): routes the wish to the best tool; an app-builder wish creates an idea (autoBuild=true also runs build+compile-verify now — long). Other picks return the tool + why + a ready belt-call hint for the harness to execute.", inputSchema: { type: "object", properties: { wish: { type: "string" }, dryRun: { type: "boolean" }, autoBuild: { type: "boolean" } }, required: ["wish"] } },
+];
+
+const handlers = {
+  belt_list: async () => await lib.listToolsStatus(),
+  belt_info: async ({ id }) => lib.findTool(id) ?? { error: `no tool "${id}"` },
+  belt_start: async ({ id }) => await lib.startTool(id),
+  belt_stop: async ({ id }) => await lib.stopTool(id),
+  belt_status: async () => await lib.statusAll(),
+  belt_doctor: async () => await lib.doctorAll(),
+  idea_add: async (a) => lib.addIdea(a),
+  idea_list: async () => lib.loadIdeas().ideas,
+  idea_link: async ({ id, tool, action }) => lib.linkIdea(id, tool, action) ?? { error: `no idea "${id}"` },
+  idea_status: async ({ id, status }) => lib.setIdeaStatus(id, status) ?? { error: `no idea "${id}"` },
+  remember: async ({ text, tool, kind }) => lib.remember(text, "mcp", { tool: tool || null, kind: kind || null }),
+  memory_tail: async ({ n }) => lib.memoryTail(n || 20),
+  output_save: async ({ name, content }) => ({ saved: lib.saveOutput(name, content) }),
+  output_list: async () => lib.listOutputs(),
+  belt_call: async ({ id, method, path: p, body, autoStart }) => {
+    if (!lib.restCall) return { error: "belt_call not available in this lib build" };
+    return await lib.restCall(id, method, p, body, { autoStart: !!autoStart });
+  },
+  belt_route: async ({ wish, useLlm }) => {
+    if (!lib.routeWish) return { error: "routeWish not available in this lib build" };
+    return await lib.routeWish(wish, { useLlm: useLlm !== false });
+  },
+  belt_ensure_up: async ({ id, timeoutMs }) => {
+    if (!lib.ensureUp) return { error: "ensureUp not available in this lib build" };
+    return await lib.ensureUp(id, { timeoutMs: timeoutMs || 60000 });
+  },
+  belt_llm: async ({ prompt, model, system }) => {
+    if (!lib.llmChat) return { error: "belt_llm not available in this lib build" };
+    return await lib.llmChat(prompt, { model, system });
+  },
+  belt_logs: async ({ id, n }) => {
+    if (!lib.tailLog) return { error: "belt_logs not available in this lib build" };
+    return { log: await lib.tailLog(id, n || 40) };
+  },
+  idea_next: async () => lib.ideaNext ? lib.ideaNext() : { error: "idea_next not available in this lib build" },
+  idea_build: async ({ id, dryRun, verify }) => {
+    if (!lib.buildIdea) return { error: "buildIdea not available in this lib build" };
+    return await lib.buildIdea(id, { dryRun: !!dryRun, verify: verify !== false });
+  },
+  belt_do: async ({ wish, dryRun, autoBuild }) => {
+    if (!lib.doWish) return { error: "doWish not available in this lib build" };
+    return await lib.doWish(String(wish), { dryRun: !!dryRun, autoBuild: !!autoBuild });
+  },
+  belt_add: ({ path: p, id, port, write }) => {
+    const args = [path.join(HUB, "scripts", "belt-add.mjs"), p];
+    if (id) args.push("--id", String(id));
+    if (port) args.push("--port", String(port));
+    if (write) args.push("--write");
+    const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 60000 });
+    return { exitCode: r.status, written: !!write && r.status === 0, draft: r.stdout, errors: (r.stderr || "").slice(0, 500) };
+  },
+};
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\n");
+}
+function reply(id, result) { send({ jsonrpc: "2.0", id, result }); }
+function replyErr(id, code, message) { send({ jsonrpc: "2.0", id, error: { code, message } }); }
+
+let pending = 0, stdinClosed = false;
+const maybeExit = () => { if (stdinClosed && pending === 0) process.exit(0); };
+
+async function handle(req) {
+  const isRequest = req.id !== undefined && req.id !== null;
+  if (isRequest) pending++;
+  try { await dispatch(req); }
+  finally { if (isRequest) { pending--; maybeExit(); } }
+}
+
+async function dispatch(req) {
+  const { id, method, params } = req;
+  const isRequest = id !== undefined && id !== null;
+  switch (method) {
+    case "initialize":
+      if (isRequest) reply(id, {
+        protocolVersion: PROTOCOL,
+        capabilities: { tools: {} },
+        serverInfo: SERVER_INFO,
+      });
+      return;
+    case "notifications/initialized":
+    case "notifications/cancelled":
+      return; // notifications need no response
+    case "ping":
+      if (isRequest) reply(id, {});
+      return;
+    case "tools/list":
+      if (isRequest) reply(id, { tools: TOOLS });
+      return;
+    case "tools/call": {
+      if (!isRequest) return; // a tools/call notification must not execute-and-respond
+      const name = params?.name;
+      const fn = handlers[name];
+      if (!fn) return replyErr(id, -32602, `unknown tool: ${name}`);
+      try {
+        const result = await fn(params?.arguments || {});
+        reply(id, { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] });
+      } catch (e) {
+        reply(id, { content: [{ type: "text", text: `error: ${e.message}` }], isError: true });
+      }
+      return;
+    }
+    default:
+      if (isRequest) replyErr(id, -32601, `method not found: ${method}`);
+  }
+}
+
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+rl.on("line", (line) => {
+  line = line.trim();
+  if (!line) return;
+  let msg;
+  try { msg = JSON.parse(line); }
+  catch { replyErr(null, -32700, "parse error"); return; }
+  if (msg === null || typeof msg !== "object") { replyErr(null, -32600, "invalid request"); return; }
+  handle(msg).catch((e) => replyErr(msg.id ?? null, -32603, e.message));
+});
+rl.on("close", () => { stdinClosed = true; maybeExit(); });

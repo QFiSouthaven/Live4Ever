@@ -1,0 +1,1 @@
+Start belt tool(s): $ARGUMENTS — run `node belt.mjs start <id>` for each id given (if none given, run `node belt.mjs list` and ask which). Then wait a few seconds, run `node belt.mjs status`, and confirm the tool is healthy (check its health URL). If it fails, read `node belt.mjs logs <id>` and diagnose.

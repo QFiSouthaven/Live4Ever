@@ -1,0 +1,1 @@
+Run `node belt.mjs idea next` (fall back to `node belt.mjs idea list` if the subcommand is missing) to find the next actionable idea. Show it with its linked actions, then propose a concrete first step: which tool to start, what to call, what "done" looks like. If the user says go, start executing it.

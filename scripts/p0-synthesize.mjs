@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+/**
+ * p0-synthesize.mjs — run the P0 Resolution Synthesis agent and push its
+ * verdict into the P0 memory hub (the canonical agent only writes
+ * synthesis-result.json; this closes the loop through the hub's HTTP API).
+ *
+ * usage: node scripts/p0-synthesize.mjs [project-dir]   (default: E:\P0\p1Oldcomp)
+ */
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { findTool } from "../lib.mjs";
+
+// Derive from the memory-hub manifest (belt etiquette: don't hardcode paths);
+// env vars override for odd setups.
+const hubTool = findTool("memory-hub");
+const CANON = process.env.P0_CANON || path.join(hubTool?.path || "E:\\P0", "p1Oldcomp");
+const API = process.env.P0_API || `http://127.0.0.1:${hubTool?.run?.port || 4820}`;
+const target = process.argv[2] || CANON;
+
+const j = async (method, url, body) => {
+  const res = await fetch(API + url, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+};
+
+// 1. ensure the hub API is up
+let health = await j("GET", "/health").catch(() => ({ status: 0 }));
+if (health.status !== 200) {
+  console.error(`P0 API not reachable at ${API} — start it first: belt start memory-hub`);
+  process.exit(1);
+}
+
+// 2. run the synthesis agent
+const startedAt = Date.now();
+const run = spawnSync(process.execPath, [path.join(CANON, "src", "synthesis", "agent.js")], {
+  cwd: target, encoding: "utf8", timeout: 120000,
+});
+const out = (run.stdout || "") + (run.stderr || "");
+if (run.error) { console.error(`synthesis agent could not run: ${run.error.message}`); process.exit(1); }
+if (run.status !== 0) {
+  console.error(`synthesis agent exited ${run.status ?? run.signal} — nothing pushed. tail of its output:`);
+  console.error(out.slice(-1500));
+  process.exit(run.status ?? 1);
+}
+console.log(out.split(/\r?\n/).filter((l) => /VERDICT|issue|✗|→/.test(l)).join("\n") || out.slice(-400));
+
+// 3. read the result — must be newer than this run, or we'd push a stale verdict
+const resultPath = path.join(target, "synthesis-result.json");
+if (!fs.existsSync(resultPath)) { console.error("no synthesis-result.json produced"); process.exit(1); }
+if (fs.statSync(resultPath).mtimeMs < startedAt - 5000) {
+  console.error(`synthesis-result.json predates this run (${new Date(fs.statSync(resultPath).mtimeMs).toISOString()} < ${new Date(startedAt).toISOString()}) — refusing to push a stale verdict`);
+  process.exit(1);
+}
+const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+
+// 4. resolve the project key in the hub by matching its memoryPath prefix
+const mem = await j("GET", "/memory");
+const hub = mem.json;
+if (!hub) { console.error(`hub /memory returned ${mem.status} or non-JSON`); process.exit(1); }
+const norm = (s) => String(s || "").toLowerCase().replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+const t = norm(target);
+let project = null;
+for (const [name, reg] of Object.entries(hub.projects || {})) {
+  const mp = norm(reg.memoryPath);
+  // boundary-aware: E:\P0\p1Oldcomp must NOT match a p1Oldcomp_v2 registration
+  if (mp === t || mp.startsWith(t + "/")) { project = name; break; }
+}
+if (!project) { console.error(`target ${target} is not a registered hub project`); process.exit(1); }
+
+// 5. push: agent log always; issues deduped by message
+const log = await j("POST", `/memory/${project}/log`, {
+  entry: { agent: "p0-synthesize", action: "synthesis_run", verdict: result.verdict, issues: (result.issues || []).length },
+});
+const existing = (await j("GET", `/memory/${project}`)).json;
+const have = new Set((existing?.issues || []).map((i) => i.message));
+let pushed = 0;
+for (const issue of result.issues || []) {
+  if (have.has(issue.message)) continue;
+  const r = await j("POST", `/memory/${project}/issues`, { issue: { type: issue.type, severity: issue.severity, message: issue.message } });
+  if (r.status >= 200 && r.status < 300) pushed++;
+  else console.error(`issue POST failed (${r.status}): ${issue.message}`);
+}
+console.log(`\npushed to hub project "${project}": log=${log.status === 201 ? "ok" : log.status} new-issues=${pushed} (dupes skipped: ${(result.issues || []).length - pushed})`);

@@ -1,0 +1,38 @@
+{
+  "id": "aether-shunt",
+  "name": "Aether Shunt OS v3",
+  "path": "C:\\Dev\\Claude\\Projects\\aether-shunt-version-3",
+  "kind": "web-app",
+  "summary": "Local-first Cognitive OS SPA: Shunt (text transform), Weaver (planning), Foundry (multi-agent sim), Chat, Oraculum (telemetry), Chronicle, Mia assistant. Data client-side (IndexedDB).",
+  "capabilities": [
+    "text transformation (Shunt), planning (Weaver), multi-agent simulation (Foundry)",
+    "proxies /v1 -> LM Studio :1234 and /api -> Ollama :11434",
+    "pairs with the aether-bridge daemon for real shell/FS/MCP power",
+    "start-all.bat boots bridge + SPA + drive-app-builder together"
+  ],
+  "run": {
+    "cmd": "npm run dev",
+    "port": 3000,
+    "open": "http://localhost:3000"
+  },
+  "health": "http://localhost:3000",
+  "requires": {
+    "node_modules": true
+  },
+  "docs": [
+    "HANDOFF_README.md",
+    "AI_CONTEXT.md",
+    "PROJECT_SCOPE.md",
+    "README.md"
+  ],
+  "status": "runnable",
+  "tags": [
+    "ui",
+    "cognitive-os",
+    "llm"
+  ],
+  "notes": "Gemini API_KEY in .env is blank (cloud AI dormant; local LLMs fine). 55 tests: npm run test:run. PRIME DIRECTIVE: agents act on the world, never on project source.",
+  "test": {
+    "cmd": "npm run test:run"
+  }
+}

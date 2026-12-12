@@ -1,0 +1,1 @@
+Check the tool belt: run `node belt.mjs status` and `node belt.mjs doctor` in the hub folder. Summarize what's up/down in 3-5 lines, flag anything broken, and suggest the single most useful next action. If the user passed arguments, handle them as a belt request instead: $ARGUMENTS

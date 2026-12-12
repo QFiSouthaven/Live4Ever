@@ -1,0 +1,36 @@
+{
+  "id": "round-robin",
+  "name": "Round-Robin (APL)",
+  "path": "C:\\Dev\\Claude\\Projects\\APL\\round-robin",
+  "kind": "service",
+  "summary": "Two-LLM dialogue app over LM Studio LM Link (model name picks the machine), plus the 'Charlie' sandbox summarizer.",
+  "capabilities": [
+    "two-model round-robin conversation",
+    "REST: GET /api/health, /api/peers; WebSocket /ws",
+    "LM Link transport: all calls to localhost:1234, model name routes machine"
+  ],
+  "run": {
+    "cmd": ".venv\\Scripts\\python.exe app.py",
+    "port": 8766,
+    "open": "http://127.0.0.1:8766"
+  },
+  "health": "http://127.0.0.1:8766/api/health",
+  "requires": {
+    "venv": true
+  },
+  "docs": [
+    "CLAUDE.md",
+    "README.md"
+  ],
+  "status": "runnable",
+  "tags": [
+    "llm",
+    "dialogue",
+    "rest",
+    "websocket"
+  ],
+  "notes": "Needs LM Studio on :1234. Part of APL umbrella (Start.bat boots all three siblings).",
+  "test": {
+    "cmd": ".venv\\Scripts\\pytest.exe -q"
+  }
+}

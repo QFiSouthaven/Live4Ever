@@ -1,0 +1,11 @@
+# transient belt runtime state
+store/runtime.json
+store/logs/
+backups/
+*.tmp-*
+.claude/scheduled_tasks.lock
+
+# OS/editor cruft
+Thumbs.db
+Desktop.ini
+.DS_Store
