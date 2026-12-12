@@ -508,6 +508,42 @@ test("runtime() quarantines a corrupt runtime.json instead of silently emptying 
   }
 });
 
+test("pruneRuntime drops dead-pid records and keeps live ones", () => {
+  const rtExisted = fs.existsSync(lib.RUNTIME_FILE);
+  const rtSnapshot = rtExisted ? fs.readFileSync(lib.RUNTIME_FILE, "utf8") : null;
+  try {
+    const rt = lib.runtime();
+    rt.running = rt.running || {};
+    rt.running["__selftest__-dead"] = { pid: 2147483647, cmd: "x" }; // unallocatable pid
+    rt.running["__selftest__-live"] = { pid: process.pid, cmd: "x" };
+    lib.saveRuntime(rt);
+    assert.ok(lib.pruneRuntime() >= 1, "reports what it reaped");
+    const after = lib.runtime().running;
+    assert.equal(after["__selftest__-dead"], undefined, "dead record reaped");
+    assert.equal(after["__selftest__-live"].pid, process.pid, "live record kept");
+  } finally {
+    if (rtSnapshot === null) fs.rmSync(lib.RUNTIME_FILE, { force: true });
+    else fs.writeFileSync(lib.RUNTIME_FILE, rtSnapshot);
+  }
+});
+
+test("belt accepts --flag=value form (isolated store)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-fv-"));
+  try {
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "add", "flagtest",
+      "--complexity=low", "--mvp=smallest=thing", "--eta=5m"], {
+      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir }, timeout: 30000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const idea = lib.readJson(path.join(dir, "ideas.json"), { ideas: [] }).ideas[0];
+    assert.equal(idea.complexity, "low");
+    assert.equal(idea.mvp, "smallest=thing", "value keeps everything after the first =");
+    assert.equal(idea.eta, "5m");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("buildIdea linkedActions: live marker, merge-only writes, retired on finish (cleaned up)", async () => {
   const snapshot = JSON.stringify(lib.loadIdeas());
   const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-la.tool.json");

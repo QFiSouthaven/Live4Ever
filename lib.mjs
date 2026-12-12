@@ -343,7 +343,22 @@ export function backupHub() {
   return { dest, copied };
 }
 
+/**
+ * Drop runtime records whose pid is dead (crash/reboot/Task-Manager leftovers).
+ * Dead-pid only — no CIM probe, so it's cheap enough to run on every status
+ * poll; reused-pid records are handled by the identity guard where they matter.
+ */
+export function pruneRuntime() {
+  const rt = runtime();
+  let n = 0;
+  for (const [id, rec] of Object.entries(rt.running || {}))
+    if (!pidAlive(rec?.pid)) { delete rt.running[id]; n++; }
+  if (n) saveRuntime(rt);
+  return n;
+}
+
 export async function statusAll() {
+  pruneRuntime(); // status is the most-polled path — auto-reaps dead records
   const backends = [];
   for (const b of BACKENDS) {
     const r = await httpCheck(b.url);

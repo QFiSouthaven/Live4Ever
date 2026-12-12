@@ -24,7 +24,11 @@ const pad = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s.padEnd(n));
 function parseFlags(arr) {
   const out = {};
   for (let i = 0; i < arr.length; i++) {
-    if (arr[i].startsWith("--")) out[arr[i].slice(2)] = arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[++i] : true;
+    if (!arr[i].startsWith("--")) continue;
+    const eq = arr[i].indexOf("=");
+    // --flag=value form: value is everything after the first "=" (spaces ok when quoted)
+    if (eq > 2) out[arr[i].slice(2, eq)] = arr[i].slice(eq + 1);
+    else out[arr[i].slice(2)] = arr[i + 1] && !arr[i + 1].startsWith("--") ? arr[++i] : true;
   }
   return out;
 }
@@ -277,7 +281,11 @@ const commands = {
     for (let i = 0; i < raw.length; i++) {
       const a = raw[i];
       if (a === "--start") { autoStart = true; continue; }
-      if (a === "--save") { save = raw[i + 1] && !raw[i + 1].startsWith("--") ? raw[++i] : true; continue; }
+      if (a === "--save" || a.startsWith("--save=")) {
+        save = a.startsWith("--save=") ? a.slice(7)
+          : raw[i + 1] && !raw[i + 1].startsWith("--") ? raw[++i] : true;
+        continue;
+      }
       args.push(a);
     }
     const [id, method, p, body] = args;
