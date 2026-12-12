@@ -48,6 +48,10 @@ development = "qwen3.5-4b-super-coder"
 # round_robin_review = ""
 ```
 
+Table headers may carry trailing comments (`[models] # operator pins`, with or
+without a space before `#`) and are still recognized — a commented `[models]`
+header's pins are preserved by `--write` like any other.
+
 Hard limits imposed by the parser code (`get_peer_url` / `get_all_peers`):
 
 - Values must be **strings**; anything else is ignored (and unknown keys under

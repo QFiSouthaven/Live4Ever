@@ -55,7 +55,7 @@ with a 4xx status.
 | POST   | `/api/stop-all`     | —                                           | `{ok:true, results:[{id, ok, message}]}` — stops everything tracked in `store/runtime.json` |
 | POST   | `/api/idea`         | `{title, complexity?, mvp?, eta?}`          | `201 {ok, idea}` |
 | POST   | `/api/idea-status`  | `{id, status}`                              | `{ok, idea}` (404 if no such idea) |
-| POST   | `/api/idea-build`   | `{id, dryRun?, verify?}`                    | `200 {ok:true, started:true}` immediately — the build runs in the background; `verify` defaults true (compile-verify after build) (400 unknown id / already built, 409 build in flight) |
+| POST   | `/api/idea-build`   | `{id, dryRun?, verify?}`                    | `200 {ok:true, started:true}` immediately — the build runs in the background; `verify` defaults true (compile-verify after build); both also accept the strings `"true"`/`"false"` (400 unknown id / already built, 409 build in flight) |
 | POST   | `/api/do`           | `{wish, dryRun?}`                           | `{ok, action, routed, hint?, ideaId?}` — wish → route → idea/manual hint; LLM routing can take ~10 s |
 | POST   | `/api/remember`     | `{text}`                                    | `{ok, mirrored}` (logged to memory as `by: "dashboard"`) |
 
@@ -78,6 +78,9 @@ curl -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/js
 
 ## Notes
 
+- Ideas in `/api/state` are slimmed: `build.response`, `build.savedTo`, and
+  `build.verification.folder` are stripped (payload size; absolute paths stay
+  off the wire). The page only reads `build.phase`/`startedAt`/`verification.phase`.
 - `/api/state` probes backends and ports live and runs the doctor checks
   (same checks as `belt status` / `belt doctor`, via `lib.doctorAll`);
   concurrent requests share one in-flight probe pass, so the 5 s refresh never

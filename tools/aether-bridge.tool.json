@@ -6,7 +6,7 @@
   "summary": "Zero-dep Node MCP bridge daemon: real shell/FS execution + mounts stdio MCP servers (mcp-servers.json) + autonomy/initiative engines. Token-authed.",
   "capabilities": [
     "HTTP routes /bridge/exec, /bridge/fs/read, /bridge/fs/write, /bridge/mcp/* on 127.0.0.1:4805",
-    "mounts external stdio MCP servers via bridge/mcp-servers.json (appbuilder, agent-tools, test, and now live4ever-belt)",
+    "mounts external stdio MCP servers via bridge/mcp-servers.json (test, agent-tools, appbuilder, live4ever-belt, foundry-harness, foundry-conductor)",
     "token auth via bridge/data/token.txt",
     "hosts autonomy + initiative engines (daemon keeps running headless)"
   ],

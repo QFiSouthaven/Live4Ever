@@ -103,7 +103,8 @@ app), `toolLogPath`, `tailLog`, …)
 8. `belt stop` verifies the kill landed and never kills a recycled pid (live
    process command line is checked against the record). Flags accept the
    `--flag=value` form on parseFlags commands (`idea add --mvp=a=b` keeps
-   everything after the first `=`).
+   everything after the first `=`); remember/memory/doctor accept the `=` form
+   on their own flags too (`belt remember x --tool=y`).
 9. `L4E_TOOLS_DIR` / `L4E_STORE_DIR` / `L4E_P0_MEMORY` redirect the registry,
    stores, and P0 mirror (test seams) — if set in your environment the belt
    reads/writes those dirs, not the hub defaults (warns once at import).
