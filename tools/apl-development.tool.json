@@ -27,7 +27,7 @@
     "codegen",
     "rest"
   ],
-  "notes": "Needs LM Studio on :1234. 25 tests: pytest.",
+  "notes": "Needs LM Studio on :1234. Tests: pytest — see the project's STATUS.md for the current count (manifest counts go stale).",
   "test": {
     "cmd": ".venv\\Scripts\\pytest.exe -q"
   }

@@ -49,7 +49,7 @@ with a 4xx status.
 | Method | Path                | Body                                        | Result |
 |--------|---------------------|---------------------------------------------|--------|
 | GET    | `/api/state`        | —                                           | `{generatedAt, backends, tools, doctor, ideas, memory, outputs}` |
-| POST   | `/api/start`        | `{id}`                                      | `{ok, message, pid?, open?}` (400 if unknown/no run cmd) |
+| POST   | `/api/start`        | `{id}`                                      | `{ok, message, pid?, open?, logPath?}` (400 if unknown/no run cmd) |
 | POST   | `/api/stop`         | `{id}`                                      | `{ok, message}` |
 | POST   | `/api/start-all`    | —                                           | `{ok:true, results:[{id, ok, message}]}` — starts every tool with a run cmd (per-tool results) |
 | POST   | `/api/stop-all`     | —                                           | `{ok:true, results:[{id, ok, message}]}` — stops everything tracked in `store/runtime.json` |

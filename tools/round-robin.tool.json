@@ -29,7 +29,7 @@
     "rest",
     "websocket"
   ],
-  "notes": "Needs LM Studio on :1234. Part of APL umbrella (Start.bat boots all three siblings).",
+  "notes": "Needs LM Studio on :1234. Part of APL umbrella (Start.bat boots all three siblings). Port 8766 is resolved from services.toml with an 8766 fallback (the project CLAUDE.md's 'random localhost port' claim is stale).",
   "test": {
     "cmd": ".venv\\Scripts\\pytest.exe -q"
   }

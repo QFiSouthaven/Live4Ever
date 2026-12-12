@@ -12,18 +12,20 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
 
 - `belt.mjs` / `belt.cmd` — CLI: `list | info | start <id|--all> | stop <id|--all> |
   status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start]
-  [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to 60s for the port) | watch [secs] |
+  [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to ~2 min for the port) | watch [secs] |
   backup | report | serve | test [<id|--all>] | json` (test with an id runs that
   tool's own suite, killed after 10 min if hung; backup nudges you to prune once
-  `backups/` holds >10 snapshots; `json` dumps full belt state for machine use). `call --start` auto-starts the tool and waits for its port; `route` is the
+  `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `doctor` counts an open port
+  as an issue, so it exits 1 while tools are running; `route` is the
   wish→tool router (LLM-assisted pick, lexical fallback); `do "wish"` is the one-shot
   wish→route→act path (app-builder wish → idea + detached verified build; other picks
   return a ready `belt call` hint).
   `idea add|list|next|build [--dry-run|--async] [--no-verify]|show|link|status|export|import` —
   `build` executes the idea: linkedActions (REST-path actions POSTed with the prompt,
   tools auto-started) or the drive-app-builder default. Builder builds are
-  compile-verified by default (export-app + verify-build job; "built" only on a
-  passing verify — `--no-verify` trusts the builder's word).
+  compile-verified by default (export-app + verify-build job; "built" requires the
+  verify not to fail — a file-less build has nothing to verify and also lands
+  "built"; `--no-verify` trusts the builder's word).
   `remember "text" [--tool id] [--kind label]`, `memory [n] [--grep t] [--tool id]`
   (entries carry `tool`/`kind` tags; buildIdea auto-logs build outcomes), `output save|list|copy`,
   `add <path>` (draft manifest). `list/status --json` for machine use.
@@ -44,7 +46,8 @@ app), `toolLogPath`, `tailLog`, …)
 - `store/` — `ideas.json` (creative-idea pipeline: complexity/mvp/eta + linked
   actions; a transient `ideas.json.lock/` dir appears during writes — cross-process
   lock, stolen after 5s, not corruption), `memory.jsonl` (shared memory log; mirrored to `E:\P0\memory.json`
-  when E: is mounted), `outputs/` (saved artifacts), `runtime.json` (pids;
+  only when that file exists with an `activityLog` array — E: absent or file
+  missing → silently skipped, `mirrored:false`), `outputs/` (saved artifacts), `runtime.json` (pids;
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
   `logs/` (captured stdout/stderr of belt-started tools).
@@ -52,6 +55,8 @@ app), `toolLogPath`, `tailLog`, …)
   `GET /api/state`; `POST /api/start|stop|start-all|stop-all|idea|idea-status|
   idea-build|remember`, plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
   live wish box).
+- `scripts/belt-add.mjs` — the manifest generator behind `belt add` (spawned by the
+  CLI and MCP `belt_add`); read-only against the scanned project until `--write`.
 - `scripts/services-toml.mjs` — belt → APL service-discovery sync
   (`%LOCALAPPDATA%\swarm\services.toml`; dry-run default, `--check`, `--write`).
 - `scripts/p0-synthesize.mjs` — runs the P0 Resolution Synthesis agent
@@ -59,8 +64,13 @@ app), `toolLogPath`, `tailLog`, …)
   start it first with `belt start memory-hub`).
 - `test/belt.test.mjs` — `node --test test/belt.test.mjs` self-check (manifests, stores, MCP,
   restCall serialization, verify/doWish paths). Use the explicit file path; the dir arg fails here.
+  One test only: `node --test --test-name-pattern="<substring>" test/belt.test.mjs`.
 - `.claude/commands/` — `/belt`, `/belt-start`, `/belt-idea`, `/belt-next`,
   `/belt-remember` slash commands.
+- `docs/e2e/` — full reference set (start here for depth): `cli-reference.md`
+  (every command/flag), `core-internals.md` (lib.mjs flows), `mcp-integration.md`
+  (all 23 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
+  (HTTP API + store formats), `runbook.md` (ops/troubleshooting).
 
 ## Registered tools (see `belt list` for live status)
 

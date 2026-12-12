@@ -17,7 +17,7 @@ belt logs drive-app-builder      :: tail the captured log of a started tool
 belt call drive-app-builder GET /api/health   :: REST through the registry
 belt llm "hello belt"            :: one-shot chat against LM Studio
 belt route "what I want to do"   :: wish -> best tool (LLM-assisted, lexical fallback)
-belt do "what I want" --dry-run  :: wish -> route -> idea + verified build (or a ready call hint)
+belt do "what I want" --dry-run  :: wish -> route -> idea + detached verified build (or a ready call hint)
 belt idea next                   :: next actionable idea (lowest complexity)
 belt idea build <id> [--dry-run] :: hand an idea to drive-app-builder (the diagram's "Build from")
 belt add <path>                  :: draft a manifest for a new project (--write to register)
@@ -28,7 +28,7 @@ belt backup                      :: snapshot hub state to backups/belt-<ts>/ (nu
 belt test                        :: belt self-test
 belt test <tool-id>              :: run a tool's OWN suite (pytest/harness/vitest/selftest; killed after 10 min)
 belt test --all                  :: every tool suite, one scoreboard
-belt open <id>                   :: start (waits up to 60s for the port) + open in browser
+belt open <id>                   :: start (waits up to ~2 min for the port) + open in browser
 belt idea export [file] / import <file>  :: portable idea store
 belt report                      :: markdown snapshot -> store/outputs/
 belt serve                       :: web dashboard on http://127.0.0.1:4810
@@ -98,5 +98,6 @@ mcp/belt-mcp.mjs      MCP server for harnesses
 tools/*.tool.json     one manifest per tool — add tools by adding a file
 store/                ideas, memory, outputs, runtime pids
 docs/ARCHITECTURE.md  how this maps to EmbedThis.png
+docs/e2e/             full reference set: CLI, internals, MCP, tools, dashboard/data, runbook
 docs/MORNING-REPORT.md / docs/EVENING-REPORT.md  integration + enhancement pass reports
 ```
