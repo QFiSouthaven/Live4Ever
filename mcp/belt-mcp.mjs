@@ -10,7 +10,6 @@
  * Register in Claude Code (.mcp.json at hub root — already done) or in
  * Aether Shunt's bridge/mcp-servers.json.
  */
-import readline from "node:readline";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -193,10 +192,28 @@ async function dispatch(req) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, terminal: false });
-rl.on("line", (line) => {
-  line = line.trim();
-  if (!line) return;
+// bounded line accumulator instead of readline: readline buffers one line
+// without limit — a client streaming without \n grows a single string until
+// the server OOMs. 16 MB is far past any legitimate belt request.
+let stdinBuf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  stdinBuf += chunk;
+  if (stdinBuf.length > 16 * 1024 * 1024) {
+    console.error("mcp: >16 MB received without a newline — dropping buffer");
+    stdinBuf = "";
+    return;
+  }
+  let i;
+  while ((i = stdinBuf.indexOf("\n")) >= 0) {
+    const line = stdinBuf.slice(0, i).trim();
+    stdinBuf = stdinBuf.slice(i + 1);
+    if (line) handleLine(line);
+  }
+});
+process.stdin.on("end", () => { stdinClosed = true; maybeExit(); });
+
+function handleLine(line) {
   let msg;
   try { msg = JSON.parse(line); }
   catch { replyErr(null, -32700, "parse error"); return; }
@@ -206,6 +223,9 @@ rl.on("line", (line) => {
     if (!msg.length) { replyErr(null, -32600, "empty batch"); return; }
     for (const m of msg) {
       if (m === null || typeof m !== "object" || Array.isArray(m)) { replyErr(null, -32600, "invalid request"); continue; }
+      // same null-id guard as the single path — id:null + method in a batch
+      // would otherwise get no response and hang the client awaiting it
+      if (m.id === null && m.method) { replyErr(null, -32600, "request id must not be null"); continue; }
       handle(m).catch((e) => replyErr(m.id ?? null, -32603, e.message));
     }
     return;
@@ -214,5 +234,4 @@ rl.on("line", (line) => {
   // here would hang a client waiting on it
   if (msg.id === null && msg.method) { replyErr(null, -32600, "request id must not be null"); return; }
   handle(msg).catch((e) => replyErr(msg.id ?? null, -32603, e.message));
-});
-rl.on("close", () => { stdinClosed = true; maybeExit(); });
+}

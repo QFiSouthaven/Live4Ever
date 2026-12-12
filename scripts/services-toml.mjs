@@ -109,7 +109,15 @@ function extractModelsSection(text) {
   // from being mistaken for the section header
   let start = -1, inMulti = false;
   for (let i = 0; i < lines.length; i++) {
-    if (((lines[i].match(/"""/g) || []).length) % 2) { inMulti = !inMulti; continue; }
+    // '#' starts a comment only outside multi-line strings — a """ inside a
+    // comment (e.g. `[models] # """`) is inert TOML but flipped parity, hid the
+    // real header, and silently dropped pinned [models] entries on --write
+    let line = lines[i];
+    if (!inMulti) {
+      const h = line.indexOf("#");
+      if (h >= 0) line = line.slice(0, h);
+    }
+    if (((line.match(/"""/g) || []).length) % 2) { inMulti = !inMulti; continue; }
     if (!inMulti && /^\[models\]\s*(#.*)?$/.test(lines[i].trim())) { start = i; break; }
   }
   if (start === -1) return null;

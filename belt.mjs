@@ -90,10 +90,10 @@ const commands = {
     if (!url) { console.error(`tool "${id}" has no URL to open`); process.exitCode = 1; return; }
     if (t.run?.port && !(await lib.portOpen(t.run.port))) {
       console.log(`:${t.run.port} is closed — starting ${id} first`);
-      const s = await lib.startTool(id);
-      if (!s.ok) { console.error(s.message); process.exitCode = 1; return; }
-      for (let i = 0; i < 30 && !(await lib.portOpen(t.run.port)); i++) await new Promise((r) => setTimeout(r, 1000));
-      if (!(await lib.portOpen(t.run.port))) { console.error(`:${t.run.port} still closed after the start attempt — opening anyway`); process.exitCode = 1; }
+      // ensureUp starts if needed and waits for the port (and adopts a rival
+      // already launching it) — the old manual loop only waited on our own start
+      const s = await lib.ensureUp(id, { timeoutMs: 60000 });
+      if (!s.ok) { console.error(`${s.message} — opening anyway`); process.exitCode = 1; }
     }
     spawn(`start "" "${url}"`, { shell: true, stdio: "ignore", windowsHide: true });
     console.log(`opened ${url}`);
@@ -200,7 +200,7 @@ const commands = {
         console.log(`dry run — would execute ${r.actions.length} linked action(s):\n--- prompt ---\n${r.prompt}\n--------------`);
         for (const a of r.actions) console.log(`  ${a.tool} : ${a.action}${a.rest ? "  [REST POST]" : "  [manual]"}`);
       } else if (r.dryRun) {
-        console.log(`dry run — would POST to ${r.target}:\n--- prompt ---\n${r.prompt}\n--------------`);
+        console.log(`dry run — would POST to ${r.target ?? "drive-app-builder (NOT registered — nothing to POST to)"}:\n--- prompt ---\n${r.prompt}\n--------------`);
       } else {
         console.log(r.message);
         if (r.response) console.log(JSON.stringify(r.response, null, 2).slice(0, 2000));
@@ -229,6 +229,11 @@ const commands = {
         // imported build marker (esp. future startedAt) wedges the in-flight
         // guard forever — import is idea content, not live build state
         if (typeof i.status !== "string" || !["new", "noted", "building", "built", "dropped"].includes(i.status)) i.status = "new";
+        // the build marker is stripped below, so "building" would strand the
+        // idea in a state with no live build behind it
+        if (i.status === "building") i.status = "new";
+        // a non-array linkedActions crashes linkIdea (push is not a function)
+        if (!Array.isArray(i.linkedActions)) i.linkedActions = [];
         delete i.build;
         if (!have.has(i.id)) { store.ideas.push(i); added++; have.add(i.id); } // in-file dupes too
       }
@@ -315,7 +320,10 @@ const commands = {
       // Query strings/paths can carry Windows-invalid chars (?, *, ", |…) —
       // they must not reach writeFileSync via saveOutput.
       const name = rawName.replace(/[<>:"|?*\\/]/g, "-");
-      try { console.log("saved -> " + lib.saveOutput(name, typeof r.body === "string" ? r.body : JSON.stringify(r.body, null, 2))); }
+      try {
+        if (fs.existsSync(path.resolve(lib.OUTPUTS_DIR, name))) console.error(`warn: overwriting existing output "${name}"`);
+        console.log("saved -> " + lib.saveOutput(name, typeof r.body === "string" ? r.body : JSON.stringify(r.body, null, 2)));
+      }
       catch (e) { console.error(`could not save: ${e.message}`); process.exitCode = 1; }
     }
     if (r.status >= 400) process.exitCode = 1;
@@ -401,9 +409,13 @@ const commands = {
       const results = [];
       for (const t of tools) {
         const cwd = path.resolve(lib.HUB, t.path, t.test.cwd || ".");
-        const r = spawnSync(t.test.cmd, { cwd, shell: true, encoding: "utf8" });
-        const tail = (r.stdout || r.stderr || "").trim().split(/\r?\n/).slice(-1)[0] || "";
-        results.push({ id: t.id, ok: r.status === 0, tail });
+        // bounded: a hung tool suite used to hang `belt test --all` forever
+        // (with shell:true the timeout kills cmd.exe — the suite's own child
+        // may still be orphaned, but the belt no longer waits on it)
+        const r = spawnSync(t.test.cmd, { cwd, shell: true, encoding: "utf8", timeout: 600000 });
+        const timedOut = r.error?.code === "ETIMEDOUT";
+        const tail = timedOut ? "TIMED OUT after 10 min" : (r.stdout || r.stderr || "").trim().split(/\r?\n/).slice(-1)[0] || "";
+        results.push({ id: t.id, ok: !timedOut && r.status === 0, tail });
         console.log(`${r.status === 0 ? "✅" : "❌"} ${t.id}: ${tail}`);
       }
       const bad = results.filter((x) => !x.ok).length;
@@ -418,7 +430,12 @@ const commands = {
       if (!t.test?.cmd) { console.error(`tool "${id}" has no test.cmd — add one to ${t.__file}`); process.exitCode = 1; return; }
       const cwd = path.resolve(lib.HUB, t.path, t.test.cwd || ".");
       console.log(`running ${id} tests: ${t.test.cmd}  (cwd: ${cwd})\n`);
-      const r = spawnSync(t.test.cmd, { cwd, shell: true, stdio: "inherit" });
+      const r = spawnSync(t.test.cmd, { cwd, shell: true, stdio: "inherit", timeout: 600000 });
+      if (r.error?.code === "ETIMEDOUT") {
+        console.error(`\n${id} tests timed out after 10 min — killed (the suite's own child may still be running orphaned)`);
+        process.exitCode = 1;
+        return;
+      }
       console.log(`\n${id} tests exit ${r.status}`);
       process.exitCode = r.status ?? 1;
       return;

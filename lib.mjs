@@ -47,9 +47,18 @@ export async function tailLog(id, n = 40) {
   const fd = fs.openSync(p, "r");
   try {
     const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    let text = buf.toString("utf8").replace(/\r\n?/g, "\n");
-    if (size > len) text = text.slice(text.indexOf("\n") + 1); // drop partial first line
+    // readSync returns the bytes actually read — if the log was truncated
+    // between stat and read, the zero-filled tail of buf came back as NUL garbage
+    const got = fs.readSync(fd, buf, 0, len, size - len);
+    if (!got) return "";
+    let text = buf.subarray(0, got).toString("utf8").replace(/\r\n?/g, "\n");
+    if (size > len) {
+      // only drop the first line if the window really starts mid-line — peek
+      // the byte before it; \n there means the first line is complete
+      const peek = Buffer.alloc(1);
+      const pg = fs.readSync(fd, peek, 0, 1, size - len - 1);
+      if (!(pg === 1 && peek[0] === 0x0a)) text = text.slice(text.indexOf("\n") + 1);
+    }
     const lines = text.split("\n");
     while (lines.length && lines[lines.length - 1] === "") lines.pop();
     return lines.slice(-want).join("\n");
@@ -262,6 +271,15 @@ export async function startTool(id) {
   }
   rt.running[t.id] = { pid: child.pid, startedAt: nowIso(), cmd: t.run.cmd, cwd, logPath };
   saveRuntime(rt);
+  // verify-retry: a concurrent startTool/pruneRuntime save can clobber our
+  // record from its stale snapshot (verified loss) — re-apply on a fresh read
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const fresh = runtime();
+    if (fresh.running?.[t.id]?.pid === child.pid) break; // ours survived
+    if (fresh.running?.[t.id]) break; // a rival recorded this id meanwhile — they win
+    fresh.running[t.id] = rt.running[t.id];
+    saveRuntime(fresh);
+  }
   return { ok: true, message: `launched ${id} pid ${child.pid} (${t.run.cmd})`, pid: child.pid, open: t.run.open || null, logPath };
 }
 
@@ -281,6 +299,12 @@ export function dropRuntimeRecord(id, expectedPid) {
   if (expectedPid != null && rec.pid !== expectedPid) return;
   delete rt.running[id];
   saveRuntime(rt);
+  // a concurrent stale writer may have resurrected the record — re-delete once,
+  // but only the SAME (killed) pid; a new pid means a legitimate restart
+  if (expectedPid != null && runtime().running?.[id]?.pid === expectedPid) {
+    const fresh = runtime();
+    if (fresh.running?.[id]?.pid === expectedPid) { delete fresh.running[id]; saveRuntime(fresh); }
+  }
 }
 
 export async function stopTool(id) {
@@ -371,7 +395,9 @@ export async function stopAll() {
 
 export function backupHub() {
   const stamp = nowIso().replace(/[:.]/g, "-");
-  const dest = path.join(HUB, "backups", `belt-${stamp}`);
+  // L4E_BACKUP_DIR keeps tests (and operators) from writing into the real hub
+  const root = process.env.L4E_BACKUP_DIR ? path.resolve(process.env.L4E_BACKUP_DIR) : path.join(HUB, "backups");
+  const dest = path.join(root, `belt-${stamp}`);
   fs.mkdirSync(dest, { recursive: true });
   const copied = [];
   for (const item of ["tools", "store", "docs", "scripts", "mcp", "test", "belt.mjs", "lib.mjs", "serve.mjs", "CLAUDE.md", "README.md"]) {
@@ -390,6 +416,11 @@ export function backupHub() {
     fs.cpSync(src, path.join(dest, item), { recursive: true });
     copied.push(item);
   }
+  // backups/ grew unbounded — nudge rather than auto-delete operator data
+  try {
+    const snaps = fs.readdirSync(root).filter((d) => d.startsWith("belt-")).sort();
+    if (snaps.length > 10) console.error(`note: ${root} holds ${snaps.length} snapshots — oldest is ${snaps[0]}; prune if you don't need them`);
+  } catch { /* unreadable root — nothing to say */ }
   return { dest, copied };
 }
 
@@ -400,11 +431,18 @@ export function backupHub() {
  */
 export function pruneRuntime() {
   const rt = runtime();
-  let n = 0;
+  const dead = [];
   for (const [id, rec] of Object.entries(rt.running || {}))
-    if (!pidAlive(rec?.pid)) { delete rt.running[id]; n++; }
-  if (n) saveRuntime(rt);
-  return n;
+    if (!pidAlive(rec?.pid)) dead.push(id);
+  if (dead.length) {
+    // re-read fresh before writing: a record another process added during our
+    // pidAlive sweep must not be clobbered by this stale snapshot
+    const fresh = runtime();
+    for (const id of dead)
+      if (fresh.running?.[id] && !pidAlive(fresh.running[id].pid)) delete fresh.running[id];
+    saveRuntime(fresh);
+  }
+  return dead.length;
 }
 
 export async function statusAll() {
@@ -696,45 +734,74 @@ export function loadIdeas() {
   return store;
 }
 
+// Cross-process lock for ideas.json read-modify-write: dashboard + CLI + MCP
+// all RMW this file, and a stale-snapshot write silently clobbers concurrent
+// adds (verified: 15/16 lost under parallel load). Verify-retry can NOT fix
+// this — the clobberer's own write contains its own id, so its verify always
+// passes. mkdir is atomic across processes; a lock left by a crashed holder is
+// stolen after 5s so the store never wedges.
+function withIdeasLock(fn) {
+  const lock = IDEAS_FILE + ".lock";
+  for (let attempt = 0; attempt < 200; attempt++) {
+    try { fs.mkdirSync(lock); break; }
+    catch (e) {
+      if (e.code !== "EEXIST") break; // store unwritable — proceed, writeJson fails loudly
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { recursive: true, force: true }); } catch { }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); // 25ms × 200 = 5s max wait
+    }
+  }
+  try { return fn(); }
+  finally { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { } }
+}
+
 export function addIdea({ title, notes, complexity, mvp, eta }) {
-  const store = loadIdeas();
-  // Same-millisecond adds must not collide (dashboard double-click, scripted
-  // import) — linkIdea/setIdeaStatus find() the first match and would mutate
-  // the wrong idea. Suffix only on collision so normal ids keep their shape.
-  let id = "idea-" + Date.now().toString(36);
-  for (let n = 2; store.ideas.some((x) => x.id === id); n++) id = `idea-${Date.now().toString(36)}-${n}`;
-  const idea = {
-    id,
-    title, notes: notes || "",
-    complexity: complexity || null, mvp: mvp || null, eta: eta || null,
-    linkedActions: [], status: "new", createdAt: nowIso(),
-  };
-  store.ideas.push(idea);
-  writeJson(IDEAS_FILE, store);
-  return idea;
+  return withIdeasLock(() => {
+    const store = loadIdeas();
+    // Same-millisecond adds must not collide (dashboard double-click, scripted
+    // import) — linkIdea/setIdeaStatus find() the first match and would mutate
+    // the wrong idea. Suffix only on collision so normal ids keep their shape.
+    let id = "idea-" + Date.now().toString(36);
+    for (let n = 2; store.ideas.some((x) => x.id === id); n++) id = `idea-${Date.now().toString(36)}-${n}`;
+    const idea = {
+      id,
+      title, notes: notes || "",
+      complexity: complexity || null, mvp: mvp || null, eta: eta || null,
+      linkedActions: [], status: "new", createdAt: nowIso(),
+    };
+    store.ideas.push(idea);
+    writeJson(IDEAS_FILE, store);
+    return idea;
+  });
 }
 
 export function linkIdea(id, tool, action = "use") {
-  const store = loadIdeas();
-  const i = store.ideas.find((x) => x.id === id);
-  if (!i) return null;
-  i.linkedActions.push({ tool, action, linkedAt: nowIso() });
-  writeJson(IDEAS_FILE, store);
-  return i;
+  return withIdeasLock(() => {
+    const store = loadIdeas();
+    const i = store.ideas.find((x) => x.id === id);
+    if (!i) return null;
+    // imported ideas can carry linkedActions:"oops" (import only validated
+    // id/title/status) — a non-array crashed linkIdea with a TypeError
+    if (!Array.isArray(i.linkedActions)) i.linkedActions = [];
+    i.linkedActions.push({ tool, action, linkedAt: nowIso() });
+    writeJson(IDEAS_FILE, store);
+    return i;
+  });
 }
 
 export function setIdeaStatus(id, status) {
-  const store = loadIdeas();
-  const i = store.ideas.find((x) => x.id === id);
-  if (!i) return null;
-  i.status = status;
-  // Manual reset to new/noted is the documented crash-recovery path — drop the
-  // live build marker so the dashboard's in-flight guard and progress pill
-  // stop treating a crashed build as running for the full 45-min window.
-  if ((status === "new" || status === "noted") && i.build && i.build.phase) delete i.build.phase;
-  i.updatedAt = nowIso();
-  writeJson(IDEAS_FILE, store);
-  return i;
+  return withIdeasLock(() => {
+    const store = loadIdeas();
+    const i = store.ideas.find((x) => x.id === id);
+    if (!i) return null;
+    i.status = status;
+    // Manual reset to new/noted is the documented crash-recovery path — drop the
+    // live build marker so the dashboard's in-flight guard and progress pill
+    // stop treating a crashed build as running for the full 45-min window.
+    if ((status === "new" || status === "noted") && i.build && i.build.phase) delete i.build.phase;
+    i.updatedAt = nowIso();
+    writeJson(IDEAS_FILE, store);
+    return i;
+  });
 }
 
 /**
@@ -807,12 +874,15 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   // A build can run ~30 min; re-load the store at every write so ideas added or
   // changed meanwhile (dashboard, another terminal) are never clobbered by this
   // call's stale snapshot — only this idea's mutable fields are merged back.
-  const saveIdea = () => {
+  const saveIdea = () => withIdeasLock(() => {
+    // re-merge onto a fresh read under the lock: this build can run ~30 min,
+    // and ideas added/changed meanwhile must not be clobbered by this call's
+    // stale snapshot — only this idea's mutable fields are merged back
     const fresh = loadIdeas();
     const target = fresh.ideas.find((i) => i.id === id);
     if (target) Object.assign(target, { status: idea.status, build: idea.build, updatedAt: idea.updatedAt });
     writeJson(IDEAS_FILE, fresh);
-  };
+  });
   const prompt = [
     idea.title,
     idea.mvp && `MVP scope: ${idea.mvp}`,
@@ -873,9 +943,11 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
 
   // --- default path: drive-app-builder ---
   const builder = findTool("drive-app-builder");
+  // dry-run only reports what *would* run — it must not fail (or claim a
+  // target) just because the builder isn't registered; serve's pre-check mirrors
+  if (dryRun) return { ok: true, dryRun: true, target: builder?.run?.port ? `http://127.0.0.1:${builder.run.port}/api/request` : null, prompt, verify: !!verify };
   if (!builder?.run?.port) return { ok: false, message: "drive-app-builder is not registered with a port" };
   const url = `http://127.0.0.1:${builder.run.port}/api/request`;
-  if (dryRun) return { ok: true, dryRun: true, target: url, prompt, verify: !!verify };
   // Failure paths must retire the live "generating" marker (dashboard hides the
   // build button while it is fresh) and record why, still retryable from "new".
   const failBuild = (message) => {
@@ -1024,9 +1096,16 @@ export function remember(text, by = "belt", { tool = null, kind = null } = {}) {
   try {
     const p0 = readJson(P0_MEMORY);
     if (p0 && Array.isArray(p0.activityLog)) {
-      p0.activityLog.push({ timestamp: nowIso(), project: "live4ever-belt", action: "remember", text });
-      p0.updated = nowIso();
-      writeJson(P0_MEMORY, p0);
+      const mirrorEntry = { timestamp: nowIso(), project: "live4ever-belt", action: "remember", text };
+      const len = p0.activityLog.length;
+      // the hub (or another belt process) may have rewritten memory.json since
+      // our read — append to a FRESH copy when it changed so neither side's
+      // entries are clobbered (still best-effort, just no longer lossy)
+      const pre = readJson(P0_MEMORY);
+      const target = pre && Array.isArray(pre.activityLog) && pre.activityLog.length !== len ? pre : p0;
+      target.activityLog.push(mirrorEntry);
+      target.updated = nowIso();
+      writeJson(P0_MEMORY, target);
       mirrored = true;
     }
   } catch { /* E: not mounted — hub-local copy is enough */ }

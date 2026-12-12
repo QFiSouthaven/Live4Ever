@@ -150,16 +150,22 @@ test("memory tool/kind tags filter (isolated store)", () => {
 });
 
 test("backupHub snapshots core state (cleaned up)", () => {
+  // L4E_BACKUP_DIR keeps the snapshot out of the REAL hub's backups/ —
+  // pre-seam this test wrote (and raced) into the operator's backup dir
+  const bak = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-bakroot-"));
+  process.env.L4E_BACKUP_DIR = bak;
   const { dest, copied } = lib.backupHub();
   try {
+    assert.ok(dest.startsWith(bak), "snapshot must land under L4E_BACKUP_DIR");
     assert.ok(fs.existsSync(path.join(dest, "tools")), "tools copied");
     assert.ok(fs.existsSync(path.join(dest, "store", "ideas.json")), "ideas.json copied");
     assert.ok(fs.existsSync(path.join(dest, "belt.mjs")), "belt.mjs copied");
     assert.ok(!fs.existsSync(path.join(dest, "store", "logs")), "logs excluded");
     assert.ok(copied.length >= 5, "reasonable include list");
   } finally {
-    try { fs.rmSync(dest, { recursive: true, force: true }); }
-    catch { /* AV/indexer EBUSY — leftover backups/belt-* dir is harmless */ }
+    delete process.env.L4E_BACKUP_DIR;
+    try { fs.rmSync(bak, { recursive: true, force: true }); }
+    catch { /* AV/indexer EBUSY — leftover temp dir is harmless */ }
   }
 });
 
@@ -559,7 +565,7 @@ test("backupHub copies the seam dirs, not the hub defaults (isolated)", () => {
     const out = inStore("bak", null, () => `
       import * as lib from ${JSON.stringify(LIB_URL)};
       console.log(JSON.stringify(lib.backupHub()));
-    `, { L4E_TOOLS_DIR: path.join(dir, "tools"), L4E_STORE_DIR: path.join(dir, "store") });
+    `, { L4E_TOOLS_DIR: path.join(dir, "tools"), L4E_STORE_DIR: path.join(dir, "store"), L4E_BACKUP_DIR: path.join(dir, "backups") });
     dest = out.dest;
     assert.ok(fs.existsSync(path.join(dest, "tools", "marker.tool.json")), "tools/ must come from the seam dir");
     assert.match(fs.readFileSync(path.join(dest, "store", "ideas.json"), "utf8"), /SEAMMARKER/, "store data must come from the seam dir");
@@ -1435,7 +1441,7 @@ test("dropRuntimeRecord(id, expectedPid) spares a record replaced mid-kill", () 
 test("MCP: JSON-RPC batch answered per element; null-id request rejected", async () => {
   const lines = [
     { jsonrpc: "2.0", id: 1, method: "ping" },
-    [{ jsonrpc: "2.0", id: 3, method: "ping" }, { jsonrpc: "2.0", id: 4, method: "ping" }],
+    [{ jsonrpc: "2.0", id: 3, method: "ping" }, { jsonrpc: "2.0", id: 4, method: "ping" }, { jsonrpc: "2.0", id: null, method: "ping" }],
     { jsonrpc: "2.0", id: null, method: "ping" },
   ];
   const got = await new Promise((resolve, reject) => {
@@ -1447,7 +1453,7 @@ test("MCP: JSON-RPC batch answered per element; null-id request rejected", async
       buf += c;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) { try { responses.push(JSON.parse(l)); } catch { /* noise */ } } }
-      if ([1, 3, 4].every((id) => responses.some((r) => r.id === id)) && responses.some((r) => r.id === null)) {
+      if ([1, 3, 4].every((id) => responses.some((r) => r.id === id)) && responses.filter((r) => r.id === null).length >= 2) {
         clearTimeout(t); child.stdin.end(); child.on("close", () => resolve(responses));
       }
     });
@@ -1457,7 +1463,9 @@ test("MCP: JSON-RPC batch answered per element; null-id request rejected", async
   assert.ok(got.find((r) => r.id === 1 && !r.error), "ping 1 answered");
   assert.ok(got.find((r) => r.id === 3 && !r.error), "batch element 3 answered individually");
   assert.ok(got.find((r) => r.id === 4 && !r.error), "batch element 4 answered individually");
-  assert.equal(got.find((r) => r.id === null).error.code, -32600, "null-id request rejected, not swallowed");
+  const nulls = got.filter((r) => r.id === null);
+  assert.equal(nulls.length, 2, "null-id answered standalone AND inside a batch (pre-fix: batch element silently swallowed → client hang)");
+  assert.ok(nulls.every((r) => r.error.code === -32600), "both null-id rejections are -32600");
 });
 
 test("MCP belt_call rejects the CLI-only @file body form", async () => {
@@ -1534,14 +1542,24 @@ test("belt idea import sanitizes status and strips build markers", () => {
     fs.writeFileSync(file, JSON.stringify({ ideas: [
       { id: "h1", title: "t", status: 77 },
       { id: "h2", title: "u", status: "new", build: { phase: "generating", startedAt: "2100-01-01T00:00:00Z" } },
+      { id: "h3", title: "v", status: "building", linkedActions: "oops" },
     ] }));
     const r = belt("idea", "import", file);
     assert.equal(r.status, 0, r.stderr);
     const store = JSON.parse(fs.readFileSync(path.join(dir, "ideas.json"), "utf8"));
     assert.equal(store.ideas.find((i) => i.id === "h1").status, "new", "non-string status coerced");
     assert.equal(store.ideas.find((i) => i.id === "h2").build, undefined, "imported build marker stripped (future startedAt would wedge the guard)");
+    const h3 = store.ideas.find((i) => i.id === "h3");
+    assert.deepEqual(h3.linkedActions, [], "non-array linkedActions coerced on import");
+    assert.equal(h3.status, "new", "building coerced — the build marker is stripped, nothing is actually building");
     const list = belt("idea", "list");
     assert.equal(list.status, 0, "list must not crash on imported entries");
+    // a hand-edited store can still carry a non-array — linkIdea must survive it
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "ideas.json"), "utf8"));
+    raw.ideas.find((i) => i.id === "h3").linkedActions = "oops";
+    fs.writeFileSync(path.join(dir, "ideas.json"), JSON.stringify(raw));
+    const link = belt("idea", "link", "h3", "demo", "/x");
+    assert.equal(link.status, 0, `linkIdea must coerce a non-array linkedActions, not crash: ${link.stderr}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1665,4 +1683,91 @@ test("belt-add: decimal-only --port and port-collision warning (seam tools dir)"
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("concurrent addIdea from separate processes all survive (ideas lock)", async () => {
+  // cross-process RMW lost updates (round-9): N children read-modify-write
+  // ideas.json at once — pre-fix a stale snapshot clobbered rivals (15/16 lost).
+  // A verify-retry does NOT fix this (the clobberer's write contains its own id,
+  // so its verify passes) — the barrier here proves the lock actually serializes.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-race-"));
+  try {
+    const N = 6;
+    const script = `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      import fs from "node:fs"; import path from "node:path";
+      const ready = path.join(process.env.L4E_STORE_DIR, "ready");
+      fs.mkdirSync(ready, { recursive: true });
+      fs.writeFileSync(path.join(ready, process.env.RACE_N), "1");
+      const t0 = Date.now(); // barrier: fire addIdea only when all children are up
+      while (fs.readdirSync(ready).length < ${N} && Date.now() - t0 < 5000)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      lib.addIdea({ title: "race-" + process.env.RACE_N });
+    `;
+    const outs = await Promise.all(Array.from({ length: N }, (_, i) =>
+      runNodeAsync(["--input-type=module", "-e", script], { L4E_STORE_DIR: dir, RACE_N: String(i) })));
+    for (const o of outs) assert.equal(o.status, 0, o.stderr.slice(0, 300));
+    const ideas = JSON.parse(fs.readFileSync(path.join(dir, "ideas.json"), "utf8")).ideas;
+    assert.equal(ideas.length, N, `all ${N} concurrent adds must survive (got ${ideas.length})`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("tailLog keeps a complete first line and survives a shrinking log", () => {
+  const out = inStore("tailedge", (dir) => {
+    fs.mkdirSync(path.join(dir, "logs"));
+    // the 65536-byte window starts EXACTLY at the T line — pre-fix the
+    // unconditional partial-line drop returned "" for this non-empty log
+    fs.writeFileSync(path.join(dir, "logs", "tidy.log"), "A".repeat(1000) + "\n" + "T".repeat(65535) + "\n");
+    fs.writeFileSync(path.join(dir, "logs", "shrink.log"), "hello\nworld\n");
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs";
+    const tidy = await lib.tailLog("tidy", 1);
+    const real = fs.statSync;
+    fs.statSync = (p, ...rest) => {
+      const s = real(p, ...rest);
+      return String(p).includes("shrink") ? { size: s.size + 50 } : s; // pretend the log shrank after stat
+    };
+    const shrink = await lib.tailLog("shrink", 5);
+    console.log(JSON.stringify({ tidyOk: tidy === "T".repeat(65535), shrinkClean: !shrink.includes("\\u0000") && shrink.includes("hello") }));
+  `);
+  assert.equal(out.tidyOk, true, "window starting at a line start must keep the complete line");
+  assert.equal(out.shrinkClean, true, "a log that shrank between stat and read must not come back as NUL garbage");
+});
+
+test("services-toml: \"\"\" inside a comment doesn't flip parity and hide [models]", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-stq-"));
+  const out = path.join(dir, "services.toml");
+  const script = path.join(HUB, "scripts", "services-toml.mjs");
+  try {
+    await runNode([script, "--write", "--out", out]);
+    const base = fs.readFileSync(out, "utf8");
+    // a """ in a comment is inert TOML — pre-fix it toggled the multi-line
+    // parity, hid the real [models] header, and --write silently dropped pins
+    fs.writeFileSync(out, base.replace("[models]\n", '[models] # """ tricky\ndevelopment = "my-pinned-model"\n'));
+    assert.match(await runNode([script, "--check", "--out", out]), /IN SYNC/);
+    await runNode([script, "--write", "--out", out]);
+    assert.match(fs.readFileSync(out, "utf8"), /development = "my-pinned-model"/, "--write must preserve the pin");
+    // a """ in a comment line ABOVE the header must not hide it either
+    fs.writeFileSync(out, base.replace("[models]\n", '# closing """ note\n[models]\ndevelopment = "pin2"\n'));
+    await runNode([script, "--write", "--out", out]);
+    assert.match(fs.readFileSync(out, "utf8"), /development = "pin2"/, "pin under a header preceded by a quoted comment survives");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("buildIdea dry-run does not require the builder registered", () => {
+  // serve's /api/idea-build pre-check mirrors this: dry-run only reports what
+  // *would* run — pre-fix it failed (or the serve toast lied) without a builder
+  const out = inStore("drynob", (d) => {
+    fs.mkdirSync(path.join(d, "tools"));
+    fs.writeFileSync(path.join(d, "ideas.json"), JSON.stringify({
+      ideas: [{ id: "x1", title: "t", linkedActions: [], status: "new", createdAt: "2026-01-01T00:00:00Z" }],
+    }));
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    const r = await lib.buildIdea("x1", { dryRun: true });
+    console.log(JSON.stringify({ ok: r.ok, target: r.target }));
+  `, (d) => ({ L4E_TOOLS_DIR: path.join(d, "tools") }));
+  assert.equal(out.ok, true, "dry-run must not fail just because drive-app-builder is unregistered");
+  assert.equal(out.target, null, "no POST target when the builder is unregistered");
 });

@@ -203,7 +203,10 @@ async function handleApi(method, pathname, req) {
       if (live) return { status: 409, body: { ok: false, message: `build already in flight (${bp.phase}) — watch: belt idea show ${b.id}` } };
       // buildIdea fails synchronously when the builder isn't registered — don't
       // answer started:true and toast "build started" for a build that never runs
-      if (!dryRun && !findTool("drive-app-builder")?.run?.port)
+      // mirror buildIdea: linkedActions ideas never touch the builder, and
+      // dryRun only reports — a missing builder must not 400 either case
+      const hasActions = Array.isArray(idea.linkedActions) && idea.linkedActions.some((a) => a?.tool);
+      if (!dryRun && !hasActions && !findTool("drive-app-builder")?.run?.port)
         return { status: 400, body: { ok: false, message: "drive-app-builder is not registered with a port — nothing was started" } };
       // Fire-and-forget: a real build takes minutes (builder auto-start + long
       // POST + optional verify job). The page learns the outcome via the 5s
