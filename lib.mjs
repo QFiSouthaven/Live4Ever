@@ -23,7 +23,7 @@ export const OUTPUTS_DIR = path.join(STORE, "outputs");
 export const LOGS_DIR = path.join(STORE, "logs");
 // an ambient L4E_*_DIR (operator profile, inherited env) silently redirects
 // every read/write — say so once, loudly, outside the test runner where it's expected
-if ((process.env.L4E_TOOLS_DIR || process.env.L4E_STORE_DIR) && !process.env.NODE_TEST_CONTEXT)
+if ((process.env.L4E_TOOLS_DIR || process.env.L4E_STORE_DIR || process.env.L4E_P0_MEMORY) && !process.env.NODE_TEST_CONTEXT)
   console.error(`warn: L4E_*_DIR seam active — tools=${TOOLS_DIR} store=${STORE} (hub defaults NOT used)`);
 export const LMSTUDIO_BASE = "http://127.0.0.1:1234";
 export const OLLAMA_BASE = "http://127.0.0.1:11434";
@@ -38,7 +38,9 @@ export async function tailLog(id, n = 40) {
   while (lines.length && lines[lines.length - 1] === "") lines.pop();
   return lines.slice(-Math.max(1, Number(n) || 40)).join("\n");
 }
-export const P0_MEMORY = "E:\\P0\\memory.json"; // Root Memory Hub (may be absent)
+// L4E_P0_MEMORY redirects the P0 mirror too — hermetic tests point it at a
+// temp file so the mirror path is testable without E: (and never touches it)
+export const P0_MEMORY = process.env.L4E_P0_MEMORY ? path.resolve(process.env.L4E_P0_MEMORY) : "E:\\P0\\memory.json"; // Root Memory Hub (may be absent)
 
 export const BACKENDS = [
   { id: "lmstudio", label: "LM Studio", url: "http://127.0.0.1:1234/v1/models" },

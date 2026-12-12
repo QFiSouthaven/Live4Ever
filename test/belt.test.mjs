@@ -25,12 +25,13 @@ const LIB_URL = pathToFileURL(path.join(HUB, "lib.mjs")).href;
 // (L4E_STORE_DIR seam) — the real store/ is never touched, so these tests
 // can't collide with a live idea-build. seed(dir) may pre-populate files;
 // the script must print its result as JSON on the last stdout line.
-function inStore(label, seed, script) {
+function inStore(label, seed, script, env) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `l4e-${label}-`));
   try {
     if (seed) seed(dir);
+    const extra = typeof env === "function" ? env(dir) : env;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script(dir)], {
-      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir }, timeout: 30000,
+      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir, ...extra }, timeout: 30000,
     });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim().split("\n").pop());
@@ -131,22 +132,13 @@ test("doWish dry-run routes an app wish without touching the store", async () =>
   assert.equal(lib.loadIdeas().ideas.length, before, "dry-run must not create ideas");
 });
 
-test("memory tool/kind tags filter (cleaned up)", () => {
-  lib.remember("__selftest__ tagged note", "belt", { tool: "__selftest__", kind: "learning" });
-  try {
-    const hits = lib.memoryTail(1000, { tool: "__selftest__" });
-    assert.ok(hits.some((e) => e.text === "__selftest__ tagged note" && e.kind === "learning"));
-  } finally {
-    const lines = fs.readFileSync(lib.MEMORY_FILE, "utf8").split(/\r?\n/).filter((l) => l && !l.includes("__selftest__"));
-    fs.writeFileSync(lib.MEMORY_FILE, lines.join("\n") + "\n");
-    try {
-      const p0 = lib.readJson(lib.P0_MEMORY);
-      if (p0?.activityLog) {
-        p0.activityLog = p0.activityLog.filter((e) => !String(e.text || "").includes("__selftest__"));
-        lib.writeJson(lib.P0_MEMORY, p0);
-      }
-    } catch { /* E: absent */ }
-  }
+test("memory tool/kind tags filter (isolated store)", () => {
+  const hits = inStore("memtag", null, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    lib.remember("__selftest__ tagged note", "belt", { tool: "__selftest__", kind: "learning" });
+    console.log(JSON.stringify(lib.memoryTail(1000, { tool: "__selftest__" })));
+  `);
+  assert.ok(hits.some((e) => e.text === "__selftest__ tagged note" && e.kind === "learning"));
 });
 
 test("backupHub snapshots core state (cleaned up)", () => {
@@ -163,26 +155,27 @@ test("backupHub snapshots core state (cleaned up)", () => {
   }
 });
 
-test("memory log appends and tails", () => {
-  const before = lib.memoryTail(1000).length;
-  lib.remember("__selftest__ memory entry");
-  try {
-    const tail = lib.memoryTail(5);
-    assert.ok(tail.some((e) => e.text === "__selftest__ memory entry"));
-    // >= not ===: a concurrent belt process (dashboard/loop) may append too
-    assert.ok(lib.memoryTail(1000).length >= before + 1);
-  } finally {
-    // leave the store as we found it (local log + P0 mirror)
-    const lines = fs.readFileSync(lib.MEMORY_FILE, "utf8").split(/\r?\n/).filter((l) => l && !l.includes("__selftest__"));
-    fs.writeFileSync(lib.MEMORY_FILE, lines.join("\n") + "\n");
-    try {
+test("memory log appends, tails and mirrors to P0 (isolated store + P0 seam)", () => {
+  // the L4E_P0_MEMORY seam makes the mirror path testable without E: —
+  // previously the mirror was never exercised by the suite at all
+  const out = inStore("mem",
+    (dir) => fs.writeFileSync(path.join(dir, "p0.json"), JSON.stringify({ activityLog: [] })),
+    () => `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      const r = lib.remember("__selftest__ memory entry");
       const p0 = lib.readJson(lib.P0_MEMORY);
-      if (p0?.activityLog) {
-        p0.activityLog = p0.activityLog.filter((e) => !String(e.text || "").includes("__selftest__"));
-        lib.writeJson(lib.P0_MEMORY, p0);
-      }
-    } catch { /* E: absent */ }
-  }
+      console.log(JSON.stringify({
+        mirrored: r.mirrored,
+        inTail: lib.memoryTail(5).some((e) => e.text === "__selftest__ memory entry"),
+        count: lib.memoryTail(1000).length,
+        p0Text: p0?.activityLog?.[0]?.text ?? null,
+      }));
+    `,
+    (dir) => ({ L4E_P0_MEMORY: path.join(dir, "p0.json") }));
+  assert.equal(out.inTail, true, "entry must appear in the tail");
+  assert.equal(out.count, 1, "isolated store holds exactly the test entry");
+  assert.equal(out.mirrored, true, "P0 mirror must report success when the hub file exists");
+  assert.equal(out.p0Text, "__selftest__ memory entry", "mirror must carry the entry");
 });
 
 test("MCP server: initialize + tools/list", async () => {
@@ -287,28 +280,19 @@ test("doWish routes a non-builder wish to a manual belt-call hint (fixture catal
   assert.equal(lib.loadIdeas().ideas.length, before, "manual path must not create ideas");
 });
 
-test("memoryTail tool filter runs before slice (cleaned up)", () => {
-  lib.remember("__selftest__ tagged target", "belt", { tool: "__selftest__", kind: "learning" });
-  lib.remember("__selftest__ newer untagged filler 1");
-  lib.remember("__selftest__ newer untagged filler 2");
-  try {
-    // n=1 would slice away the tagged entry if filtering happened after the slice.
-    const hits = lib.memoryTail(1, { tool: "__selftest__" });
-    assert.equal(hits.length, 1);
-    assert.equal(hits[0].text, "__selftest__ tagged target");
-    assert.equal(hits[0].tool, "__selftest__");
-    assert.equal(hits[0].kind, "learning");
-  } finally {
-    const lines = fs.readFileSync(lib.MEMORY_FILE, "utf8").split(/\r?\n/).filter((l) => l && !l.includes("__selftest__"));
-    fs.writeFileSync(lib.MEMORY_FILE, lines.join("\n") + "\n");
-    try {
-      const p0 = lib.readJson(lib.P0_MEMORY);
-      if (p0?.activityLog) {
-        p0.activityLog = p0.activityLog.filter((e) => !String(e.text || "").includes("__selftest__"));
-        lib.writeJson(lib.P0_MEMORY, p0);
-      }
-    } catch { /* E: absent */ }
-  }
+test("memoryTail tool filter runs before slice (isolated store)", () => {
+  const hits = inStore("memslice", null, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    lib.remember("__selftest__ tagged target", "belt", { tool: "__selftest__", kind: "learning" });
+    lib.remember("__selftest__ newer untagged filler 1");
+    lib.remember("__selftest__ newer untagged filler 2");
+    console.log(JSON.stringify(lib.memoryTail(1, { tool: "__selftest__" })));
+  `);
+  // n=1 would slice away the tagged entry if filtering happened after the slice.
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].text, "__selftest__ tagged target");
+  assert.equal(hits[0].tool, "__selftest__");
+  assert.equal(hits[0].kind, "learning");
 });
 
 // ---- hardening regressions (2026-12-11 rounds 1+2) ----
