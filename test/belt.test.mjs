@@ -912,9 +912,11 @@ function mcpRawSession(lines, expectIds) {
   });
 }
 
-function mcpSession(messages) {
+function mcpSession(messages, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(HUB, "mcp", "belt-mcp.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [path.join(HUB, "mcp", "belt-mcp.mjs")], {
+      stdio: ["pipe", "pipe", "pipe"], env: env ? { ...process.env, ...env } : process.env,
+    });
     let buf = "";
     const responses = [];
     const done = setTimeout(() => { child.kill(); reject(new Error("MCP session timeout: " + buf.slice(0, 300))); }, 20000);
@@ -950,3 +952,128 @@ function runNode(args) {
     child.on("close", (code) => (code === 0 || code === 1 ? resolve(out) : reject(new Error(`exit ${code}: ${out}\n${err}`))));
   });
 }
+
+// ---- round-6 additions: MCP error-shape contract, lib in-flight guard, micro-guards ----
+
+test("MCP handler validation: thrown need() vs returned {error} shapes", async () => {
+  // pins both dispatch error shapes: thrown → isError:true "error: …";
+  // returned {error} → no isError, JSON text. All reject before any store/
+  // network side effect — belt_llm proves it (LM Studio may be live; a
+  // regression would hang this session instead of failing fast).
+  const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "selftest", version: "1" } } };
+  const notif = { jsonrpc: "2.0", method: "notifications/initialized" };
+  const call = (id, name, args) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+  const msgs = await mcpSession([
+    init, notif,
+    call(2, "belt_call", { id: "x", path: "/x" }),
+    call(3, "idea_add", { title: "t", complexity: "banana" }),
+    call(4, "belt_llm", { prompt: "" }),
+    call(5, "remember", { text: "   " }),
+    call(6, "idea_link", { id: "x" }),
+  ]);
+  const r2 = msgs.find((m) => m.id === 2).result;
+  assert.equal(r2.isError, true);
+  assert.match(r2.content[0].text, /method is required/);
+  const r3 = msgs.find((m) => m.id === 3).result;
+  assert.ok(!r3.isError, "returned {error} must not be flagged isError");
+  assert.match(JSON.parse(r3.content[0].text).error, /complexity must be low\|med\|high/);
+  for (const [id, re] of [[4, /prompt is required/], [5, /text is required/], [6, /tool is required/]]) {
+    const r = msgs.find((m) => m.id === id).result;
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, re);
+  }
+});
+
+test("MCP idea_build hits the lib in-flight guard; string-'false' flags stay false (isolated)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-mcpguard-"));
+  try {
+    fs.mkdirSync(path.join(dir, "tools"));
+    fs.writeFileSync(path.join(dir, "tools", "drive-app-builder.tool.json"), JSON.stringify({
+      id: "drive-app-builder", name: "Fake Builder", path: dir, kind: "service",
+      summary: "selftest only", run: { port: 1 }, // closed port, no run.cmd
+    }));
+    const now = new Date().toISOString();
+    fs.writeFileSync(path.join(dir, "ideas.json"), JSON.stringify({ ideas: [
+      { id: "g1", title: "fresh", status: "building", linkedActions: [], createdAt: now, build: { phase: "generating", startedAt: now } },
+      { id: "g2", title: "new", status: "new", linkedActions: [], createdAt: now },
+    ] }));
+    const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "selftest", version: "1" } } };
+    const notif = { jsonrpc: "2.0", method: "notifications/initialized" };
+    const msgs = await mcpSession([
+      init, notif,
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "idea_build", arguments: { id: "g1" } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "idea_build", arguments: { id: "g2", dryRun: "false" } } },
+    ], {
+      L4E_TOOLS_DIR: path.join(dir, "tools"), L4E_STORE_DIR: dir,
+      L4E_P0_MEMORY: path.join(dir, "p0-absent.json"), NODE_TEST_CONTEXT: "1",
+    });
+    // the 5c MCP-bypass regression: MCP idea_build must hit the lib guard
+    assert.match(msgs.find((m) => m.id === 2).result.content[0].text, /already in flight/);
+    // pre-5c: !!"false" → truthy → dryRun → ok:true prompt. Now: real attempt, builder unreachable.
+    assert.match(msgs.find((m) => m.id === 3).result.content[0].text, /builder could not start/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("lib buildIdea in-flight guard: fresh refuses, dryRun bypasses, stale expires (isolated)", () => {
+  const out = inStore("infl", (dir) => {
+    fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "tools", "drive-app-builder.tool.json"), JSON.stringify({
+      id: "drive-app-builder", name: "Fake Builder", path: dir, kind: "service",
+      summary: "selftest only", run: { port: 1 },
+    }));
+    const now = new Date().toISOString();
+    const stale = new Date(Date.now() - 46 * 60 * 1000).toISOString();
+    fs.writeFileSync(path.join(dir, "ideas.json"), JSON.stringify({ ideas: [
+      { id: "g1", title: "fresh", status: "building", linkedActions: [], createdAt: now, build: { phase: "generating", startedAt: now } },
+      { id: "g2", title: "stale", status: "building", linkedActions: [], createdAt: stale, build: { phase: "generating", startedAt: stale } },
+    ] }));
+  }, () => `
+    import { buildIdea, loadIdeas } from ${JSON.stringify(LIB_URL)};
+    const fresh = await buildIdea("g1");
+    const g1 = () => loadIdeas().ideas.find((i) => i.id === "g1");
+    const dry = await buildIdea("g1", { dryRun: true });
+    const stale = await buildIdea("g2");
+    console.log(JSON.stringify({
+      freshOk: fresh.ok, freshMsg: fresh.message,
+      g1phase: g1().build.phase,
+      dryOk: dry.ok, dryDryRun: dry.dryRun,
+      staleOk: stale.ok, staleMsg: stale.message,
+      g2phase: loadIdeas().ideas.find((i) => i.id === "g2").build.phase,
+    }));
+  `, (dir) => ({ L4E_TOOLS_DIR: path.join(dir, "tools") }));
+  assert.equal(out.freshOk, false);
+  assert.match(out.freshMsg, /already in flight/);
+  assert.equal(out.g1phase, "generating", "refusal must not touch the live marker");
+  assert.equal(out.dryOk, true);
+  assert.equal(out.dryDryRun, true, "dryRun must bypass the guard (probe, not a build)");
+  assert.equal(out.staleOk, false);
+  assert.match(out.staleMsg, /builder could not start/, "45-min-old marker must expire and allow a retry");
+  assert.equal(out.g2phase, "failed", "stale marker retired by the failed retry");
+});
+
+test("round-5c micro-guards: log-path traversal, remember empty, memoryTail bounds", () => {
+  assert.equal(lib.toolLogPath("../../evil"), path.join(lib.LOGS_DIR, "evil.log"));
+  const out = inStore("micro", (dir) => {
+    fs.writeFileSync(path.join(dir, "memory.jsonl"),
+      [1, 2, 3].map((i) => JSON.stringify({ at: "t", by: "t", text: `e${i}` })).join("\n") + "\n");
+  }, () => `
+    import fs from "node:fs";
+    import path from "node:path";
+    import { remember, memoryTail } from ${JSON.stringify(LIB_URL)};
+    const e1 = remember("", "t");
+    const e2 = remember("   ", "t");
+    const lines = fs.readFileSync(path.join(process.env.L4E_STORE_DIR, "memory.jsonl"), "utf8").trim().split("\\n").length;
+    console.log(JSON.stringify({
+      e1: e1.ok, e2: e2.ok, lines,
+      neg: memoryTail(-3).map((e) => e.text),
+      str: memoryTail("2").map((e) => e.text),
+    }));
+  `);
+  assert.equal(out.e1, false, "remember('') must refuse");
+  assert.equal(out.e2, false, "remember('   ') must refuse");
+  assert.equal(out.lines, 3, "refusals must not append");
+  assert.deepEqual(out.neg, ["e3"], "memoryTail(-3) clamps to the last 1 (pre-5c: slice(3) → none)");
+  assert.deepEqual(out.str, ["e2", "e3"], "memoryTail('2') coerces the string");
+});
