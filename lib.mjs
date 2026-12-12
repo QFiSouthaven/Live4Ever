@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createConnection } from "node:net";
 
 export const HUB = path.dirname(fileURLToPath(import.meta.url));
@@ -103,10 +103,60 @@ export function portOpen(port, host = "127.0.0.1", timeoutMs = 700) {
 
 export function pidAlive(pid) {
   if (!pid) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try { process.kill(pid, 0); return true; }
+  // EPERM = exists but not openable (elevated/protected) — alive, not dead;
+  // treating it as dead would double-spawn past the guard
+  catch (e) { return e.code === "EPERM"; }
 }
 
-export const runtime = () => readJson(RUNTIME_FILE, { running: {} });
+/** Live command line of a pid (Windows CIM probe), or null if unprobeable. */
+export function procCmdline(pid) {
+  try {
+    const r = spawnSync("powershell", ["-NoProfile", "-Command",
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`],
+      { encoding: "utf8", timeout: 8000, windowsHide: true });
+    if (r.status === 0 && r.stdout && r.stdout.trim()) return r.stdout.trim();
+  } catch { /* probe unavailable — caller fails open */ }
+  return null;
+}
+
+/**
+ * Does the live process behind a runtime record still match what belt launched?
+ * pidAlive can't tell a still-booting tool from an unrelated process that
+ * recycled the pid after the tool died — this compares the recorded cmd against
+ * the live command line (shell:true spawns keep the cmd string in the wrapper's
+ * CommandLine). Fails OPEN: an unprobeable pid is treated as a match, so a CIM
+ * hiccup never wedges start/stop.
+ */
+export function pidMatchesRecord(rec) {
+  if (!rec?.pid || !pidAlive(rec.pid)) return false;
+  if (process.platform !== "win32" || !rec.cmd) return true;
+  const cl = procCmdline(rec.pid);
+  if (cl === null) return true;
+  return cl.toLowerCase().includes(String(rec.cmd).toLowerCase());
+}
+
+export function runtime() {
+  if (!fs.existsSync(RUNTIME_FILE)) return { running: {} };
+  try {
+    const rt = JSON.parse(fs.readFileSync(RUNTIME_FILE, "utf8"));
+    if (!rt || typeof rt !== "object" || Array.isArray(rt)) throw new Error("not an object");
+    if (!rt.running || typeof rt.running !== "object" || Array.isArray(rt.running)) rt.running = {};
+    return rt;
+  } catch (e) {
+    // a corrupt runtime.json must not silently become the empty fallback: the
+    // next start would rewrite it from the empty base and orphan every tracked
+    // pid — quarantine the bad file first so the loss is recoverable
+    let moved = "";
+    try {
+      const q = `${RUNTIME_FILE}.corrupt-${nowIso().replace(/[:.]/g, "-")}`;
+      fs.renameSync(RUNTIME_FILE, q);
+      moved = ` — moved aside to ${path.basename(q)}`;
+    } catch { /* locked or already gone — warn and fall back anyway */ }
+    console.error(`warn: runtime.json is not readable JSON (${e.message}) — starting fresh${moved}`);
+    return { running: {} };
+  }
+}
 export const saveRuntime = (rt) => writeJson(RUNTIME_FILE, rt);
 
 export async function toolRunning(t) {
@@ -140,8 +190,14 @@ export async function startTool(id) {
   // the port) must not be double-spawned — the second spawn orphans the first
   // and overwrites its runtime record, so `belt stop` could never kill it.
   const prior = runtime().running?.[id];
-  if (prior?.pid && pidAlive(prior.pid))
-    return { ok: true, message: `${id}: already starting/running (pid ${prior.pid}) — check: belt logs ${id}` };
+  if (prior?.pid && pidAlive(prior.pid)) {
+    if (pidMatchesRecord(prior))
+      return { ok: true, message: `${id}: already starting/running (pid ${prior.pid}) — check: belt logs ${id}` };
+    // alive but a different program — the pid was recycled after the tool died;
+    // drop the stale record and fall through to a fresh spawn
+    const rt0 = runtime();
+    if (rt0.running?.[id]?.pid === prior.pid) { delete rt0.running[id]; saveRuntime(rt0); }
+  }
   const cwd = path.resolve(HUB, t.path, t.run.cwd || ".");
   if (!fs.existsSync(cwd)) return { ok: false, message: `path missing: ${cwd}` };
   fs.mkdirSync(LOGS_DIR, { recursive: true });
@@ -175,18 +231,43 @@ export async function stopTool(id) {
   const rt = runtime();
   const rec = rt.running?.[id];
   if (!rec) return { ok: false, message: `"${id}" not tracked as running by belt (may have been started elsewhere)` };
-  try {
-    if (process.platform === "win32") {
-      spawn(`taskkill /PID ${Number(rec.pid)} /T /F`, { shell: true, stdio: "ignore" });
-    } else {
-      process.kill(-rec.pid, "SIGTERM");
-    }
+  if (!pidAlive(rec.pid)) {
+    // already dead — the record is the only thing left to clean up
+    delete rt.running[id];
+    saveRuntime(rt);
+    return { ok: true, message: `${id}: pid ${rec.pid} already gone — record cleared` };
+  }
+  if (!pidMatchesRecord(rec)) {
+    // pid is alive but runs a different program (recycled after the tool died) —
+    // taskkill here would murder an innocent process; clear the record instead
+    delete rt.running[id];
+    saveRuntime(rt);
+    return { ok: false, message: `${id}: pid ${rec.pid} is alive but no longer matches the recorded command (pid recycled?) — NOT killed, record cleared` };
+  }
+  if (process.platform === "win32") {
+    // wait for taskkill and verify the pid actually died: a fire-and-forget
+    // spawn reported "stopped" even when the kill failed (access denied,
+    // elevated target), and the deleted record left the survivor unkillable
+    // via belt while its port still showed running
+    try { spawnSync("taskkill", ["/PID", String(rec.pid), "/T", "/F"], { timeout: 15000, windowsHide: true }); } catch { /* fall through to the pid check */ }
+    if (pidAlive(rec.pid))
+      return { ok: false, message: `taskkill could not terminate pid ${rec.pid} (still alive) — record kept; retry or kill it manually` };
     delete rt.running[id];
     saveRuntime(rt);
     return { ok: true, message: `stopped ${id} (pid ${rec.pid})` };
-  } catch (e) {
-    return { ok: false, message: `failed to stop pid ${rec.pid}: ${e.message}` };
   }
+  try {
+    process.kill(-rec.pid, "SIGTERM");
+  } catch (e) {
+    // ESRCH etc. on an already-gone group must not strand the record forever
+    if (pidAlive(rec.pid)) return { ok: false, message: `failed to stop pid ${rec.pid}: ${e.message}` };
+    delete rt.running[id];
+    saveRuntime(rt);
+    return { ok: true, message: `${id}: pid ${rec.pid} already gone — record cleared` };
+  }
+  delete rt.running[id];
+  saveRuntime(rt);
+  return { ok: true, message: `stopped ${id} (pid ${rec.pid})` };
 }
 
 /**
@@ -197,7 +278,12 @@ export async function stopTool(id) {
 export async function ensureUp(id, { timeoutMs = 60000 } = {}) {
   const t = findTool(id);
   if (!t) return { ok: false, message: `no tool with id "${id}"` };
-  if (await toolRunning(t)) return { ok: true, running: true, wasRunning: true };
+  if (t.run?.port && await portOpen(t.run.port)) return { ok: true, running: true, wasRunning: true };
+  // a tracked pid only counts as up if it still matches what belt launched —
+  // a recycled pid would otherwise make ensureUp claim a dead tool is running
+  // (and for portless tools, send restCall traffic into the void)
+  const rec = runtime().running?.[id];
+  if (rec?.pid && pidAlive(rec.pid) && pidMatchesRecord(rec)) return { ok: true, running: true, wasRunning: true };
   if (!t.run?.cmd) return { ok: false, message: `"${id}" is not running and has no run command (kind: ${t.kind})` };
   const s = await startTool(id);
   if (!s.ok) return { ok: false, message: `could not start ${id}: ${s.message}` };

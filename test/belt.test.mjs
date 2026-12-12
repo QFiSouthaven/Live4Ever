@@ -408,25 +408,87 @@ test("setIdeaStatus to new/noted retires a stale live build marker (cleaned up)"
   }
 });
 
-test("startTool refuses to double-spawn a tracked live pid", async () => {
+test("startTool/stopTool pid-identity guard: live-but-recycled pids are never trusted or killed", async () => {
+  // pidAlive can't tell a booting tool from an unrelated process that recycled
+  // its pid — the CIM command-line probe must gate both the double-spawn guard
+  // and the taskkill in stopTool. Uses real child procs; costs a few CIM probes.
   const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-spawn.tool.json");
   const rtSnapshot = fs.readFileSync(lib.RUNTIME_FILE, "utf8");
+  const seed = (rec) => { const rt = lib.runtime(); rt.running = rt.running || {}; rt.running["__selftest__-spawn"] = { startedAt: lib.nowIso(), cwd: HUB, logPath: "x", ...rec }; lib.saveRuntime(rt); };
+  const sleeper = spawn("node", ["-e", "setTimeout(()=>{},60000)"], { stdio: "ignore", windowsHide: true });
+  const waitDead = async (pid, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end && lib.pidAlive(pid)) await new Promise((r) => setTimeout(r, 200)); return !lib.pidAlive(pid); };
+  let spawnedPid = null;
   try {
     fs.writeFileSync(manifestPath, JSON.stringify({
       id: "__selftest__-spawn", name: "Selftest Spawn", path: HUB, kind: "service",
       summary: "selftest only", run: { cmd: 'node -e "setTimeout(()=>{},30000)"' },
     }));
-    const rt = lib.runtime();
-    rt.running = rt.running || {};
-    rt.running["__selftest__-spawn"] = { pid: process.pid, startedAt: lib.nowIso(), cmd: "selftest", cwd: HUB, logPath: "x" };
-    lib.saveRuntime(rt);
-    const r = await lib.startTool("__selftest__-spawn");
-    assert.equal(r.ok, true);
-    assert.match(r.message, /already starting\/running \(pid/);
-    assert.equal(lib.runtime().running["__selftest__-spawn"].pid, process.pid, "runtime record untouched");
+    // 1. live pid whose cmdline matches the record → genuine boot, refuse to double-spawn
+    seed({ pid: sleeper.pid, cmd: "setTimeout" });
+    const r1 = await lib.startTool("__selftest__-spawn");
+    assert.match(r1.message, /already starting\/running \(pid/);
+    assert.equal(lib.runtime().running["__selftest__-spawn"].pid, sleeper.pid, "matching record untouched");
+    // 2. live pid, unrelated cmdline (recycled) → stale record dropped, fresh spawn
+    seed({ pid: process.pid, cmd: "__no_such_cmd_in_any_cmdline__" });
+    const r2 = await lib.startTool("__selftest__-spawn");
+    assert.match(r2.message, /launched/, `recycled pid must not wedge startTool: ${r2.message}`);
+    spawnedPid = r2.pid;
+    assert.equal(lib.runtime().running["__selftest__-spawn"].pid, r2.pid, "stale record replaced");
+    // 3. stopTool on the freshly spawned (cmdline-matching) pid → really kills it
+    const r3 = await lib.stopTool("__selftest__-spawn");
+    assert.equal(r3.ok, true, r3.message);
+    assert.ok(await waitDead(spawnedPid), "taskkill should have killed the spawned tree");
+    spawnedPid = null;
+    assert.equal(lib.runtime().running["__selftest__-spawn"], undefined, "record cleared after stop");
+    // 4. stopTool on a live pid that runs a DIFFERENT program → refuse to kill, clear record
+    seed({ pid: process.pid, cmd: "__no_such_cmd_in_any_cmdline__" });
+    const r4 = await lib.stopTool("__selftest__-spawn");
+    assert.equal(r4.ok, false, "must refuse to taskkill a recycled pid");
+    assert.match(r4.message, /NOT killed/);
+    assert.equal(lib.runtime().running["__selftest__-spawn"], undefined, "stale record cleared");
+    // 5. stopTool on an already-dead pid → ok, record cleaned
+    seed({ pid: sleeper.pid, cmd: "setTimeout" });
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(sleeper.pid), "/T", "/F"], { stdio: "ignore" });
+    else process.kill(sleeper.pid, "SIGKILL");
+    assert.ok(await waitDead(sleeper.pid), "sleeper should be dead");
+    const r5 = await lib.stopTool("__selftest__-spawn");
+    assert.equal(r5.ok, true, r5.message);
+    assert.match(r5.message, /already gone/);
+    assert.equal(lib.runtime().running["__selftest__-spawn"], undefined);
   } finally {
+    if (spawnedPid && lib.pidAlive(spawnedPid)) { try { process.kill(spawnedPid); } catch { } }
+    if (lib.pidAlive(sleeper.pid)) { try { process.kill(sleeper.pid); } catch { } }
     fs.rmSync(manifestPath, { force: true });
     fs.writeFileSync(lib.RUNTIME_FILE, rtSnapshot);
+  }
+});
+
+test("runtime() quarantines a corrupt runtime.json instead of silently emptying it (isolated store)", () => {
+  // the silent-empty fallback was data loss: the next start rewrote the file
+  // from the empty base and orphaned every other tracked pid
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-rtq-"));
+  try {
+    fs.writeFileSync(path.join(dir, "runtime.json"), '{ "running": { "x": { "pid": 4 } }'); // truncated
+    const script = `
+      import fs from "node:fs";
+      import * as lib from ${JSON.stringify(pathToFileURL(path.join(HUB, "lib.mjs")).href)};
+      const a = lib.runtime();
+      const quarantined = fs.readdirSync(lib.STORE).filter((f) => f.startsWith("runtime.json.corrupt-")).length;
+      fs.writeFileSync(lib.RUNTIME_FILE, "{}"); // valid JSON, missing .running
+      const c = lib.runtime();
+      console.log(JSON.stringify({ aRunning: a.running, quarantined, cRunning: c.running }));
+    `;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir }, timeout: 30000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /not readable JSON/, "corruption must be reported loudly");
+    const out = JSON.parse(r.stdout.trim());
+    assert.deepEqual(out.aRunning, {});
+    assert.equal(out.quarantined, 1, "corrupt file must be moved aside, not left to be overwritten");
+    assert.deepEqual(out.cRunning, {}, "valid JSON missing .running is coerced, not crashed on");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
