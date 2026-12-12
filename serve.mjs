@@ -26,7 +26,10 @@ import {
 } from "./lib.mjs";
 
 const HOST = "127.0.0.1";
-const PORT = Number(process.env.PORT) || 4810;
+// a non-integer/out-of-range PORT made listen() throw synchronously (raw
+// stack at startup, bypassing the EADDRINUSE handler) — validate instead
+const rawPort = Number(process.env.PORT);
+const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 4810;
 const MAX_BODY = 64 * 1024; // JSON bodies are capped at 64 KB
 
 // ---------------------------------------------------------------- state
@@ -81,7 +84,8 @@ const bad = (message) => ({ status: 400, body: { ok: false, message } });
 const IDEA_STATUSES = ["new", "noted", "building", "built", "dropped"];
 const POST_ROUTES = new Set(["/api/start", "/api/stop", "/api/start-all", "/api/stop-all",
   "/api/idea", "/api/idea-status", "/api/idea-build", "/api/do", "/api/remember"]);
-const log = (...a) => console.log(new Date().toISOString(), "-", ...a);
+// newlines in user strings would forge extra console lines (log injection)
+const log = (...a) => console.log(new Date().toISOString(), "-", ...a.map((x) => String(x).replace(/[\r\n]+/g, " ")));
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -116,6 +120,15 @@ async function handleApi(method, pathname, req) {
     return { status: 404, body: { ok: false, message: "unknown endpoint" } };
   if (method !== "POST")
     return { status: 405, body: { ok: false, message: "method not allowed" } };
+  // CSRF: loopback alone does NOT protect — a hostile page can form-POST with
+  // a "simple" Content-Type (text/plain…) and no preflight, driving start/stop/
+  // build/remember cross-origin. Requiring application/json forces a CORS
+  // preflight that a foreign origin cannot forge; the dashboard's own fetch
+  // already sends this header.
+  if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+    req.resume(); // don't leave an unread body stalling the socket
+    return { status: 415, body: { ok: false, message: "POSTs must use Content-Type: application/json" } };
+  }
 
   const b = await readJsonBody(req);
   switch (pathname) {
@@ -145,7 +158,11 @@ async function handleApi(method, pathname, req) {
       if (!b.title || !String(b.title).trim()) return bad("missing title");
       const idea = addIdea({
         title: String(b.title).trim(),
-        complexity: b.complexity, mvp: b.mvp, eta: b.eta,
+        // coerce types: a JSON body could carry objects/arrays where strings
+        // belong, and they would persist into ideas.json forever
+        complexity: ["low", "med", "high"].includes(b.complexity) ? b.complexity : undefined,
+        mvp: b.mvp == null ? undefined : String(b.mvp),
+        eta: b.eta == null ? undefined : String(b.eta),
       });
       log(`POST /api/idea -> ${idea.id}: ${idea.title}`);
       return { status: 201, body: { ok: true, idea } };

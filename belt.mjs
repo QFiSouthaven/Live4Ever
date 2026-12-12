@@ -263,7 +263,9 @@ const commands = {
     const dryRun = args.includes("--dry-run");
     const wish = args.filter((a) => !a.startsWith("--")).join(" ");
     if (!wish) { console.error('usage: belt do "what I want" [--dry-run] [--no-llm] [--no-build]'); process.exitCode = 1; return; }
-    const r = await lib.doWish(wish, { useLlm: !args.includes("--no-llm"), dryRun });
+    let r;
+    try { r = await lib.doWish(wish, { useLlm: !args.includes("--no-llm"), dryRun }); }
+    catch (e) { console.error(`do failed: ${e.message || e}`); process.exitCode = 1; return; } // e.g. EPERM on the ideas store — clean error, not a stack dump
     console.log(`wish: "${wish}"`);
     console.log(`pick: ${r.routed.tool ?? "(none)"}  [${r.routed.method}${r.routed.model ? ` via ${r.routed.model}` : ""}]`);
     if (r.routed.why) console.log(`why:  ${r.routed.why}`);

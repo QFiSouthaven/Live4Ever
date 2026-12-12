@@ -31,7 +31,15 @@ function inStore(label, seed, script, env) {
     if (seed) seed(dir);
     const extra = typeof env === "function" ? env(dir) : env;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script(dir)], {
-      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir, ...extra }, timeout: 30000,
+      encoding: "utf8", env: {
+        ...process.env, L4E_STORE_DIR: dir,
+        // remember() mirrors to E:\P0 — default the mirror seam at a
+        // nonexistent temp path so children NEVER touch the real hub
+        // (tests that want to exercise the mirror override via env)
+        L4E_P0_MEMORY: path.join(dir, "p0-absent.json"),
+        NODE_TEST_CONTEXT: "1", // suppress the import-time seam warning
+        ...extra,
+      }, timeout: 30000,
     });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim().split("\n").pop());
@@ -445,7 +453,18 @@ test("startTool/stopTool pid-identity guard: live-but-recycled pids are never tr
     assert.equal(r4.ok, false, "must refuse to taskkill a recycled pid");
     assert.match(r4.message, /NOT killed/);
     assert.equal(lib.runtime().running["__selftest__-spawn"], undefined, "stale record cleared");
-    // 5. stopTool on an already-dead pid → ok, record cleaned
+    // 5. ensureUp trusts only identity-matching records (portless fixture:
+    //    a recycled pid must NOT make it claim the tool is already up)
+    seed({ pid: sleeper.pid, cmd: "setTimeout" });
+    const e1 = await lib.ensureUp("__selftest__-spawn");
+    assert.equal(e1.ok && e1.wasRunning, true, `matching record must count as up: ${JSON.stringify(e1)}`);
+    assert.equal(lib.runtime().running["__selftest__-spawn"].pid, sleeper.pid, "no respawn for a live matching record");
+    seed({ pid: process.pid, cmd: "__no_such_cmd_in_any_cmdline__" });
+    const e2 = await lib.ensureUp("__selftest__-spawn");
+    assert.equal(e2.ok && e2.wasRunning === false, true, `recycled pid must not be trusted as up: ${JSON.stringify(e2)}`);
+    assert.ok(e2.startedAs?.ok, e2.message);
+    spawnedPid = e2.startedAs.pid; // fresh spawn — finally reaps it
+    // 6. stopTool on an already-dead pid → ok, record cleaned
     seed({ pid: sleeper.pid, cmd: "setTimeout" });
     if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(sleeper.pid), "/T", "/F"], { stdio: "ignore" });
     else process.kill(sleeper.pid, "SIGKILL");
@@ -463,6 +482,28 @@ test("startTool/stopTool pid-identity guard: live-but-recycled pids are never tr
   }
 });
 
+test("pid probe fails OPEN when powershell is unresolvable (win32)", () => {
+  // procCmdline resolves powershell via PATH (it lives in a System32 subdir,
+  // not the implicit search path) — strip PATH and the probe must return null
+  // and pidMatchesRecord must treat the pid as a match, so a CIM outage can
+  // never wedge startTool into refusing a legitimate restart
+  if (process.platform !== "win32") return;
+  const script = `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    const probe = lib.procCmdline(process.pid);
+    const matches = lib.pidMatchesRecord({ pid: process.pid, cmd: "__no_such_cmd_in_any_cmdline__" });
+    console.log(JSON.stringify({ probe, matches }));
+  `;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8", timeout: 30000,
+    env: { ...process.env, PATH: path.dirname(process.execPath) },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout.trim());
+  assert.equal(out.probe, null, "probe must report null when powershell is unresolvable");
+  assert.equal(out.matches, true, "unprobeable pid must fail open (treated as a match)");
+});
+
 test("runtime() quarantines a corrupt runtime.json instead of silently emptying it (isolated store)", () => {
   // the silent-empty fallback was data loss: the next start rewrote the file
   // from the empty base and orphaned every other tracked pid
@@ -476,7 +517,14 @@ test("runtime() quarantines a corrupt runtime.json instead of silently emptying 
       const quarantined = fs.readdirSync(lib.STORE).filter((f) => f.startsWith("runtime.json.corrupt-")).length;
       fs.writeFileSync(lib.RUNTIME_FILE, "{}"); // valid JSON, missing .running
       const c = lib.runtime();
-      console.log(JSON.stringify({ aRunning: a.running, quarantined, cRunning: c.running }));
+      const variants = {};
+      for (const [name, content] of [["array", "[1,2]"], ["string", '"str"'], ["null", "null"],
+        ["runningArray", '{"running":[1]}'], ["runningString", '{"running":"x"}']]) {
+        fs.writeFileSync(lib.RUNTIME_FILE, content);
+        const rt = lib.runtime();
+        variants[name] = { runningIsObj: rt.running && typeof rt.running === "object" && !Array.isArray(rt.running), fileKept: fs.existsSync(lib.RUNTIME_FILE) };
+      }
+      console.log(JSON.stringify({ aRunning: a.running, quarantined, cRunning: c.running, variants }));
     `;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir }, timeout: 30000,
@@ -487,7 +535,37 @@ test("runtime() quarantines a corrupt runtime.json instead of silently emptying 
     assert.deepEqual(out.aRunning, {});
     assert.equal(out.quarantined, 1, "corrupt file must be moved aside, not left to be overwritten");
     assert.deepEqual(out.cRunning, {}, "valid JSON missing .running is coerced, not crashed on");
+    // wrong top-level type = corruption (quarantine); wrong .running type = coercion (keep file)
+    for (const name of ["array", "string", "null"])
+      assert.deepEqual(out.variants[name], { runningIsObj: true, fileKept: false }, `${name}: must quarantine`);
+    for (const name of ["runningArray", "runningString"])
+      assert.deepEqual(out.variants[name], { runningIsObj: true, fileKept: true }, `${name}: must coerce .running, keep file`);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("backupHub copies the seam dirs, not the hub defaults (isolated)", () => {
+  // round-4b fix: with L4E_*_DIR active the backup must capture the ACTIVE
+  // registry/store — a backup of the untouched hub defaults is a silent lie
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-bak-"));
+  let dest = null;
+  try {
+    fs.mkdirSync(path.join(dir, "tools"));
+    fs.writeFileSync(path.join(dir, "tools", "marker.tool.json"), '{"id":"marker"}');
+    fs.mkdirSync(path.join(dir, "store", "logs"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "store", "ideas.json"), '{"ideas":["SEAMMARKER"]}');
+    fs.writeFileSync(path.join(dir, "store", "logs", "noise.log"), "x");
+    const out = inStore("bak", null, () => `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      console.log(JSON.stringify(lib.backupHub()));
+    `, { L4E_TOOLS_DIR: path.join(dir, "tools"), L4E_STORE_DIR: path.join(dir, "store") });
+    dest = out.dest;
+    assert.ok(fs.existsSync(path.join(dest, "tools", "marker.tool.json")), "tools/ must come from the seam dir");
+    assert.match(fs.readFileSync(path.join(dest, "store", "ideas.json"), "utf8"), /SEAMMARKER/, "store data must come from the seam dir");
+    assert.ok(!fs.existsSync(path.join(dest, "store", "logs")), "logs still excluded");
+  } finally {
+    if (dest) { try { fs.rmSync(dest, { recursive: true, force: true }); } catch { } }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -701,6 +779,16 @@ test("serve /api/idea-build guards + route/method ordering (isolated store)", as
     assert.equal(r.status, 404, "unknown route is 404 even on GET");
     r = await lib.httpRequest("GET", base + "/api/start");
     assert.equal(r.status, 405, "known POST route on GET is 405");
+    // CSRF guard: a cross-origin form POST cannot set application/json —
+    // httpRequest without a body sends no content-type, like a bare form
+    r = await lib.httpRequest("POST", base + "/api/remember", null);
+    assert.equal(r.status, 415, "POST without application/json must be rejected");
+    r = await post("/api/idea", { title: "__selftest__ types", complexity: { a: 1 }, mvp: [1, 2] });
+    assert.equal(r.status, 201, r.text);
+    const ideaTypes = JSON.parse(fs.readFileSync(path.join(storeDir, "ideas.json"), "utf8"))
+      .ideas.find((i) => i.title === "__selftest__ types");
+    assert.ok(ideaTypes.complexity === null || typeof ideaTypes.complexity === "string", "object complexity must not persist");
+    assert.ok(typeof ideaTypes.mvp === "string" || ideaTypes.mvp == null, "array mvp must be coerced or dropped");
   } finally {
     serve.kill();
     fs.rmSync(dir, { recursive: true, force: true });

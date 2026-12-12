@@ -28,7 +28,9 @@ if ((process.env.L4E_TOOLS_DIR || process.env.L4E_STORE_DIR || process.env.L4E_P
 export const LMSTUDIO_BASE = "http://127.0.0.1:1234";
 export const OLLAMA_BASE = "http://127.0.0.1:11434";
 
-export const toolLogPath = (id) => path.join(LOGS_DIR, `${id}.log`);
+// basename() is load-bearing: belt_logs/MCP pass user-supplied ids, and
+// path.join would happily normalize "../.." out of LOGS_DIR
+export const toolLogPath = (id) => path.join(LOGS_DIR, `${path.basename(String(id))}.log`);
 
 /** Last n lines of a tool's captured log as a string ("" if no log yet or empty). */
 export async function tailLog(id, n = 40) {
@@ -283,7 +285,12 @@ export async function stopTool(id) {
  * until it answers or timeoutMs expires. The autonomy primitive: harnesses
  * call this instead of babysitting start+poll loops.
  */
-export async function ensureUp(id, { timeoutMs = 60000 } = {}) {
+export async function ensureUp(id, opts = {}) {
+  // coerce before use: a string timeoutMs made Date.now()+timeoutMs a string
+  // concat, so the deadline was never reached and the poll loop hung forever
+  let timeoutMs = Number(opts.timeoutMs);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = 60000;
+  timeoutMs = Math.min(timeoutMs, 600000);
   const t = findTool(id);
   if (!t) return { ok: false, message: `no tool with id "${id}"` };
   if (t.run?.port && await portOpen(t.run.port)) return { ok: true, running: true, wasRunning: true };
@@ -531,6 +538,9 @@ export async function llmChat(prompt, { model, system, maxTokens } = {}) {
       const text = ch?.message?.content;
       if (text == null) { lmError = `LM Studio response had no message content (HTTP ${r.status})`; continue; }
       if (text === "" && ch.finish_reason === "length") { lmError = `model "${useModel}" burned its token limit on hidden thinking (reasoning model) — tried ${candidates.length}, none produced content`; continue; }
+      // an empty answer is not a success: callers can't distinguish it from a
+      // real reply, and routeWish would misreport it as "could not parse"
+      if (text === "") { lmError = `model "${useModel}" answered with empty content`; continue; }
       return { ok: true, model: useModel, backend: "lmstudio", text };
     }
   }
@@ -700,6 +710,15 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   const idea = store.ideas.find((i) => i.id === id);
   if (!idea) return { ok: false, message: `no idea "${id}"` };
   if (idea.status === "built") return { ok: false, message: `${id} is already built` };
+  // in-flight guard at the source: the CLI and dashboard each had their own,
+  // but MCP idea_build (and any future caller) bypassed them and double-spawned
+  // builder + verify jobs for the same idea
+  if (!dryRun && idea.build?.phase) {
+    const LIVE = ["generating", "verifying", "executing"];
+    const started = Date.parse(idea.build.startedAt || "");
+    if (LIVE.includes(idea.build.phase) && Number.isFinite(started) && Date.now() - started < 45 * 60 * 1000)
+      return { ok: false, message: `${id}: a build is already in flight (${idea.build.phase}, started ${idea.build.startedAt}) — if it crashed, reset with: belt idea status ${id} new` };
+  }
   // A build can run ~30 min; re-load the store at every write so ideas added or
   // changed meanwhile (dashboard, another terminal) are never clobbered by this
   // call's stale snapshot — only this idea's mutable fields are merged back.
@@ -828,11 +847,17 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   // null = not verified (opt-out or nothing to verify → builder's word stands).
   const verified = verification ? verification.ok : null;
   idea.status = success && verified !== false ? "built" : "building";
+  // persist a trimmed response: the full builder reply (files with contents)
+  // can be MBs, and ideas.json is re-parsed by every loadIdeas/saveIdea/state
+  // refresh. File contents already live in the output store (savedTo).
+  const respSlim = resp && typeof resp === "object" && Array.isArray(resp.files)
+    ? { ...resp, files: resp.files.map((f) => ({ path: f?.path, bytes: typeof f?.content === "string" ? f.content.length : 0 })) }
+    : resp;
   idea.build = {
     startedAt: idea.build?.startedAt || nowIso(), builder: "drive-app-builder",
     phase: verification ? (verification.ok ? "verified" : "verify-failed") : "generated",
     builderStatus: resp?.status ?? null, appName: resp?.appName ?? null,
-    savedTo, verification, response: resp,
+    savedTo, verification, response: respSlim,
   };
   idea.updatedAt = nowIso();
   saveIdea();
@@ -898,6 +923,7 @@ export async function doWish(wish, { useLlm = true, autoBuild = false, dryRun = 
 // ------------------------------------------------------------- memory log
 
 export function remember(text, by = "belt", { tool = null, kind = null } = {}) {
+  if (text == null || !String(text).trim()) return { ok: false, message: "remember: text required" };
   fs.mkdirSync(STORE, { recursive: true });
   const entry = { at: nowIso(), by, text };
   if (tool) entry.tool = tool; // which tool the note is about (per-tool learnings)
@@ -921,7 +947,8 @@ export function memoryTail(n = 20, { tool = null } = {}) {
   let entries = fs.readFileSync(MEMORY_FILE, "utf8").trim().split(/\r?\n/).filter(Boolean)
     .map((l) => { try { return JSON.parse(l); } catch { return { text: l }; } });
   if (tool) entries = entries.filter((e) => e.tool === tool); // filter before slice so old matches survive
-  return entries.slice(-n);
+  // negative n would slice from the FRONT (slice(-(-3)) === slice(3)) — clamp
+  return entries.slice(-Math.max(1, Number(n) || 20));
 }
 
 // ------------------------------------------------------------- output store

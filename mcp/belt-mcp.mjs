@@ -47,61 +47,81 @@ const TOOLS = [
   { name: "belt_do", description: "One-shot wish → action (the full diagram): routes the wish to the best tool; an app-builder wish creates an idea (autoBuild=true also runs build+compile-verify now — long). Other picks return the tool + why + a ready belt-call hint for the harness to execute.", inputSchema: { type: "object", properties: { wish: { type: "string" }, dryRun: { type: "boolean" }, autoBuild: { type: "boolean" } }, required: ["wish"] } },
 ];
 
+// JSON from a harness is not type-safe: a string "false" is truthy, a missing
+// required arg would flow through as the literal "undefined". These normalize
+// before the lib call so declared schemas are actually enforced.
+const need = (v, name) => { if (v == null || (typeof v === "string" && !v.trim())) throw new Error(`${name} is required`); return typeof v === "string" ? v.trim() : v; };
+const bool = (v) => v === true || v === "true";
+const notFalse = (v) => !(v === false || v === "false"); // default-true flags
+
 const handlers = {
   belt_list: async () => await lib.listToolsStatus(),
   belt_info: async ({ id }) => lib.findTool(id) ?? { error: `no tool "${id}"` },
-  belt_start: async ({ id }) => await lib.startTool(id),
-  belt_stop: async ({ id }) => await lib.stopTool(id),
+  belt_start: async ({ id }) => await lib.startTool(need(id, "id")),
+  belt_stop: async ({ id }) => await lib.stopTool(need(id, "id")),
   belt_status: async () => await lib.statusAll(),
   belt_doctor: async () => await lib.doctorAll(),
-  idea_add: async (a) => lib.addIdea(a),
+  idea_add: async (a) => {
+    const title = need(a.title, "title");
+    if (a.complexity != null && !["low", "med", "high"].includes(a.complexity))
+      return { error: `complexity must be low|med|high, got "${a.complexity}"` };
+    return lib.addIdea({ ...a, title });
+  },
   idea_list: async () => lib.loadIdeas().ideas,
-  idea_link: async ({ id, tool, action }) => lib.linkIdea(id, tool, action) ?? { error: `no idea "${id}"` },
+  idea_link: async ({ id, tool, action }) => lib.linkIdea(need(id, "id"), need(tool, "tool"), action) ?? { error: `no idea "${id}"` },
   idea_status: async ({ id, status }) => {
     // same enum the dashboard enforces — a typo'd status strands the idea
     // (unknown pill, no build button) with no HTTP path left to fix it
     const OK = ["new", "noted", "building", "built", "dropped"];
+    need(id, "id");
     if (!OK.includes(String(status))) return { error: `status must be one of: ${OK.join(", ")}` };
     return lib.setIdeaStatus(id, status) ?? { error: `no idea "${id}"` };
   },
-  remember: async ({ text, tool, kind }) => lib.remember(text, "mcp", { tool: tool || null, kind: kind || null }),
-  memory_tail: async ({ n }) => lib.memoryTail(n || 20),
-  output_save: async ({ name, content }) => ({ saved: lib.saveOutput(name, content) }),
+  remember: async ({ text, tool, kind }) => lib.remember(need(text, "text"), "mcp", { tool: tool || null, kind: kind || null }),
+  memory_tail: async ({ n }) => lib.memoryTail(n),
+  output_save: async ({ name, content }) => {
+    need(name, "name");
+    if (typeof content !== "string") throw new Error("content must be a string");
+    return { saved: lib.saveOutput(name, content) };
+  },
   output_list: async () => lib.listOutputs(),
   belt_call: async ({ id, method, path: p, body, autoStart }) => {
     if (!lib.restCall) return { error: "belt_call not available in this lib build" };
-    return await lib.restCall(id, method, p, body, { autoStart: !!autoStart });
+    // schema declares all three required — enforce it, or a typo'd key
+    // ("methd") silently degrades to GET /
+    need(id, "id"); need(method, "method"); need(p, "path");
+    return await lib.restCall(id, method, p, body, { autoStart: bool(autoStart) });
   },
   belt_route: async ({ wish, useLlm }) => {
     if (!lib.routeWish) return { error: "routeWish not available in this lib build" };
-    return await lib.routeWish(wish, { useLlm: useLlm !== false });
+    return await lib.routeWish(need(wish, "wish"), { useLlm: notFalse(useLlm) });
   },
   belt_ensure_up: async ({ id, timeoutMs }) => {
     if (!lib.ensureUp) return { error: "ensureUp not available in this lib build" };
-    return await lib.ensureUp(id, { timeoutMs: timeoutMs || 60000 });
+    return await lib.ensureUp(need(id, "id"), { timeoutMs }); // lib coerces/clamps
   },
   belt_llm: async ({ prompt, model, system }) => {
     if (!lib.llmChat) return { error: "belt_llm not available in this lib build" };
-    return await lib.llmChat(prompt, { model, system });
+    return await lib.llmChat(need(prompt, "prompt"), { model, system });
   },
   belt_logs: async ({ id, n }) => {
     if (!lib.tailLog) return { error: "belt_logs not available in this lib build" };
-    return { log: await lib.tailLog(id, n || 40) };
+    return { log: await lib.tailLog(need(id, "id"), n || 40) }; // toolLogPath basenames the id — no traversal
   },
   idea_next: async () => lib.ideaNext ? lib.ideaNext() : { error: "idea_next not available in this lib build" },
   idea_build: async ({ id, dryRun, verify }) => {
     if (!lib.buildIdea) return { error: "buildIdea not available in this lib build" };
-    return await lib.buildIdea(id, { dryRun: !!dryRun, verify: verify !== false });
+    return await lib.buildIdea(need(id, "id"), { dryRun: bool(dryRun), verify: notFalse(verify) });
   },
   belt_do: async ({ wish, dryRun, autoBuild }) => {
     if (!lib.doWish) return { error: "doWish not available in this lib build" };
-    return await lib.doWish(String(wish), { dryRun: !!dryRun, autoBuild: !!autoBuild });
+    return await lib.doWish(need(wish, "wish"), { dryRun: bool(dryRun), autoBuild: bool(autoBuild) });
   },
   belt_add: ({ path: p, id, port, write }) => {
-    const args = [path.join(HUB, "scripts", "belt-add.mjs"), p];
+    const args = [path.join(HUB, "scripts", "belt-add.mjs"), need(p, "path")];
     if (id) args.push("--id", String(id));
     if (port) args.push("--port", String(port));
-    if (write) args.push("--write");
+    if (bool(write)) args.push("--write");
     const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 60000 });
     return { exitCode: r.status, written: !!write && r.status === 0, draft: r.stdout, errors: (r.stderr || "").slice(0, 500) };
   },
