@@ -32,7 +32,7 @@ its working skeleton; every box maps to something concrete.
 | think about complexity / mvp / how long to build | `--complexity`, `--mvp`, `--eta` fields on every idea |
 | Data Store: create / link able actions | `store/ideas.json` (`linkedActions[]`), `belt idea link` |
 | Output: save / copy / send | `belt output save/list/copy`; "send" = hand to a tool (e.g. appbuilder `/api/request`) |
-| Built ideas / view built ideas | `belt idea status <id> built` + `drive-app-builder/generated-apps/` (13 apps already built) |
+| Built ideas / view built ideas | `belt idea status <id> built` + `drive-app-builder/generated-apps/` (a dozen apps already built) |
 | memory | `store/memory.jsonl` ⇄ `E:\P0\memory.json` (P0 Root Memory Hub) |
 | Build from / Experiment | start any tool, or `belt idea` a new build and link the tool that will build it |
 

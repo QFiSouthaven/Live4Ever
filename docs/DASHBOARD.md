@@ -30,8 +30,9 @@ a light mode via `prefers-color-scheme`. Auto-refreshes every 5 s by polling
 - **Doctor** — `belt doctor` checks per tool, kept quiet when healthy: one
   muted line (`doctor: 8/8 ok`) if everything passes, plus a red line per
   failing tool listing its issues (missing path/node_modules/.venv/env file;
-  a port conflict only counts when the tool is not running — a running tool
-  owns its port).
+  a port conflict is suppressed only when the belt itself owns the port (live
+  tracked pid in `store/runtime.json`) — a foreign squatter keeps the conflict
+  visible even though the port looks open).
 - **Ideas** — the idea pipeline (title, status, complexity, ETA) with a
   "mark built" button per open idea; built ideas dim and sink to the bottom.
 - **Memory** — tail of `store/memory.jsonl` (newest first) plus a one-line
@@ -41,7 +42,8 @@ a light mode via `prefers-color-scheme`. Auto-refreshes every 5 s by polling
 ## JSON API
 
 All POST endpoints take a JSON body (`Content-Type: application/json`, max
-64 KB) and return JSON. Errors come back as `{"ok": false, "message": "…"}`
+64 KB) and return JSON. POSTs without that Content-Type are rejected with 415
+(CSRF guard, see Notes). Errors come back as `{"ok": false, "message": "…"}`
 with a 4xx status.
 
 | Method | Path                | Body                                        | Result |
@@ -65,8 +67,8 @@ Anything else is 404/405 JSON.
 curl http://127.0.0.1:4810/api/state
 curl -X POST http://127.0.0.1:4810/api/start -H "Content-Type: application/json" -d "{\"id\":\"round-robin\"}"
 curl -X POST http://127.0.0.1:4810/api/stop -H "Content-Type: application/json" -d "{\"id\":\"round-robin\"}"
-curl -X POST http://127.0.0.1:4810/api/start-all
-curl -X POST http://127.0.0.1:4810/api/stop-all
+curl -X POST http://127.0.0.1:4810/api/start-all -H "Content-Type: application/json"
+curl -X POST http://127.0.0.1:4810/api/stop-all -H "Content-Type: application/json"
 curl -X POST http://127.0.0.1:4810/api/idea -H "Content-Type: application/json" -d "{\"title\":\"do the thing\",\"complexity\":\"low\",\"eta\":\"30m\"}"
 curl -X POST http://127.0.0.1:4810/api/idea-status -H "Content-Type: application/json" -d "{\"id\":\"idea-mxh17fbp\",\"status\":\"built\"}"
 curl -X POST http://127.0.0.1:4810/api/idea-build -H "Content-Type: application/json" -d "{\"id\":\"idea-mxh17fbp\"}"
@@ -92,5 +94,9 @@ curl -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/js
   logged to the server console, not the response. Pass `"dryRun": true` to
   have `buildIdea` return the payload without touching the builder (test
   mode).
-- The page escapes all dynamic text; there is no auth because it is
-  loopback-only by design.
+- The page escapes all dynamic text. There is no auth, but every POST must
+  send `Content-Type: application/json` (415 otherwise): loopback alone does
+  not stop a hostile page from form-POSTing start/stop/build/remember
+  cross-origin — a plain form POST is a CORS "simple request" and needs no
+  preflight. Requiring the JSON content-type forces a preflight a foreign
+  origin cannot forge.

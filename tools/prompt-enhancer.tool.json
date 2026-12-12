@@ -9,7 +9,7 @@
     "REST API: GET /api/health, /api/runs, /api/sessions, /api/activity, POST /api/forward-to/{peer}",
     "NiceGUI desktop studio on :8765",
     "MCP client subpackage (can consume MCP servers)",
-    "service discovery via %APPDATA%\\swarm\\services.toml"
+    "service discovery via %LOCALAPPDATA%\\swarm\\services.toml (APL docs' %APPDATA% claim is wrong — see docs/SERVICES-TOML.md)"
   ],
   "run": {
     "cmd": ".venv\\Scripts\\enhancer.exe ui",
