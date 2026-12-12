@@ -1,1 +1,190 @@
-{"ideas":[{"id":"idea-mxh0bh2s","title":"Wire belt MCP into Aether bridge","notes":"","complexity":"low","mvp":"add entry to mcp-servers.json","eta":"10m","linkedActions":[{"tool":"aether-bridge","action":"mount","linkedAt":"2026-12-10T04:05:17.896Z"}],"status":"built","createdAt":"2026-12-10T03:38:07.540Z","updatedAt":"2026-12-10T04:05:17.834Z"},{"id":"idea-mxh17fbp","title":"Re-init git in APL (objects/refs lost, git says 'not a repository')","notes":"","complexity":"low","mvp":"git init + initial commit of current tree","eta":"15m","linkedActions":[],"status":"built","createdAt":"2026-12-10T04:02:58.261Z","updatedAt":"2026-12-10T15:02:06.700Z"},{"id":"idea-mxh17fdd","title":"Split drive-app-builder server.ts (4,406 lines) into route modules","notes":"","complexity":"high","mvp":"extract /api/health + /api/settings into routes/ module","eta":"1 day","linkedActions":[{"tool":"drive-app-builder","action":"refactor","linkedAt":"2026-12-10T04:05:17.954Z"},{"tool":"drive-app-builder","action":"split server.ts per store/outputs/server-ts-split-plan.md (spike done 2026-12-10, GO w/ caveats)","linkedAt":"2026-12-10T19:15:29.919Z"}],"status":"built","createdAt":"2026-12-10T04:02:58.321Z","updatedAt":"2026-12-11T00:56:43.967Z"},{"id":"idea-mxh17fey","title":"Wrap P0 memory hub manager.js in a tiny HTTP API with documented schema","notes":"","complexity":"med","mvp":"express: GET/POST issues + snapshots, atomic writes","eta":"2h","linkedActions":[{"tool":"memory-hub","action":"serve","linkedAt":"2026-12-10T04:05:18.014Z"}],"status":"built","createdAt":"2026-12-10T04:02:58.378Z","updatedAt":"2026-12-10T12:36:54.194Z"},{"id":"idea-mxh17fgm","title":"Point APL services.toml discovery at belt registry (single source of truth)","notes":"","complexity":"med","mvp":"belt json -> services.toml generator script","eta":"1h","linkedActions":[{"tool":"prompt-enhancer","action":"discover","linkedAt":"2026-12-10T04:05:18.068Z"}],"status":"built","createdAt":"2026-12-10T04:02:58.439Z","updatedAt":"2026-12-10T12:36:54.254Z"},{"id":"idea-mxhjmlbz","title":"status-ticker: single-page web app with a live clock and rotating motivational phrases, dark theme, no backend","notes":"","complexity":"low","mvp":"one HTML page with clock + phrase rotator","eta":"10m","linkedActions":[],"status":"built","createdAt":"2026-12-10T12:38:38.975Z","build":{"startedAt":"2026-12-10T12:42:55.945Z","builder":"drive-app-builder","response":{"status":"success","appName":"Momentum Ticker","files":[{"path":"index.html","content":"<!DOCTYPE html>\n<html lang=\"en\" class=\"dark\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <meta name=\"description\" content=\"Momentum Ticker — Time flows. Motivation follows.\">\n  <meta name=\"theme-color\" content=\"#0f172a\">\n  <title>Momentum Ticker</title>\n\n  <!-- Tailwind CSS via CDN -->\n  <script src=\"https://cdn.tailwindcss.com\"></script>\n  \n  <!-- Tailwind Dark Mode Configuration -->\n  <script>\n    tailwind.config = {\n      darkMode: 'class',\n      theme: {\n        extend: {\n          colors: {\n            slate: {\n              950: '#020617',\n              850: '#0f172a',\n              750: '#1e293b',\n              650: '#334155',\n            }\n          },\n          fontFamily: {\n            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],\n          },\n        },\n      },\n    }\n  </script>\n\n  <!-- Lucide Icons -->\n  <script src=\"https://unpkg.com/lucide@latest\"></script>\n\n  <!-- Theme Toggle Button -->\n  <button class='toggle-theme-btn' onclick='toggleTheme()'>Toggle Theme</button>\n</head>\n<body class=\"bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center antialiased\">\n  <div id=\"app\" class=\"w-full max-w-md px-4 sm:px-6 lg:px-8\">\n    <!-- Content will be rendered here by the app -->\n  </div>\n</body>\n</html>"},{"path":"src/js/clock.js","content":"import { useState, useEffect } from 'react';\n\nexport function LiveClock() {\n  const [time, setTime] = useState(new Date().toLocaleTimeString());\n\n  useEffect(() => {\n    const intervalId = setInterval(() => {\n      setTime(new Date().toLocaleTimeString());\n    }, 1000);\n\n    return () => clearInterval(intervalId);\n  }, []);\n\n  return <div className='text-3xl font-bold'>{time}</div>;\n}"},{"path":"src/js/PhraseManager.js","content":"import { useState, useEffect } from 'react';\n\nexport class PhraseManager {\n  constructor() {\n    this.phrases = JSON.parse(localStorage.getItem('phrases')) || [];\n    this.currentIndex = 0;\n    this.intervalId = null;\n    this.displayDurationMs = 3000; // Default display duration in milliseconds\n    this.soundEnabled = true; // Default sound enabled\n    this.rotationIntervalMs = 15000; // Default rotation interval in milliseconds\n\n    this.init();\n  }\n\n  init() {\n    if (this.phrases.length > 0) {\n      this.startRotationTimer();\n    }\n  }\n\n  startRotationTimer() {\n    this.intervalId = setInterval(() => {\n      this.rotatePhrase();\n    }, this.rotationIntervalMs);\n  }\n\n  stopRotationTimer() {\n    clearInterval(this.intervalId);\n  }\n\n  rotatePhrase() {\n    const nextIndex = (this.currentIndex + 1) % this.phrases.length;\n    this.currentIndex = nextIndex;\n\n    if (this.soundEnabled) {\n      // Play transition sound here (e.g., using a simple audio file)\n      console.log('Transition sound played');\n    }\n\n    localStorage.setItem('currentPhraseIndex', this.currentIndex);\n  }\n}\n"},{"path":"src/css/theme.css","content":"/* Theme Toggle Styles */\n\n:root {\n  --theme-color-primary: #0f172a;\n  --theme-color-secondary: #334155;\n}\n\n[data-theme='light'] {\n  --theme-color-primary: #ffffff;\n  --theme-color-secondary: #6b7280;\n}\n\nbody {\n  transition: background-color 0.3s ease, color 0.3s ease;\n}\n\nbutton.toggle-theme-btn {\n  padding: 10px 20px;\n  font-size: 16px;\n  cursor: pointer;\n  border: none;\n  border-radius: 5px;\n  background-color: var(--theme-color-primary);\n  color: #ffffff;\n}\n\nbutton.toggle-theme-btn:hover {\n  background-color: var(--theme-color-secondary);\n}"}],"commitMessage":"feat(ui): add theme toggle with CSS custom properties"},"savedTo":"store\\outputs\\idea-mxhjmlbz","builderStatus":"success","appName":"Momentum Ticker"},"updatedAt":"2026-12-10T12:44:41.437Z"},{"id":"idea-mxieh5i4","title":"smoke: linkedActions dry-run","notes":"","complexity":"low","mvp":null,"eta":null,"linkedActions":[{"tool":"prompt-enhancer","action":"C:/Program Files/Git/api/enhance","linkedAt":"2026-12-11T03:02:22.468Z"}],"status":"dropped","createdAt":"2026-12-11T03:02:13.276Z","updatedAt":"2026-12-11T03:02:22.601Z"},{"id":"idea-mxiehmyf","title":"smoke2","notes":"","complexity":"low","mvp":null,"eta":null,"linkedActions":[{"tool":"prompt-enhancer","action":"/api/enhance","linkedAt":"2026-12-11T03:02:36.068Z"}],"status":"dropped","createdAt":"2026-12-11T03:02:35.895Z","updatedAt":"2026-12-11T03:02:36.190Z"},{"id":"idea-mxijdagz","title":"a tiny coin-flip web app that shows heads or tails with a flip button","notes":"created by belt do — routed via llm: It's a local-first AI app factory that takes a spec, breaks it into tasks, builds the app with auto-repair loops, and exports it as a runnable web app.","complexity":null,"mvp":null,"eta":null,"linkedActions":[],"status":"new","createdAt":"2026-12-11T05:19:11.171Z","build":{"startedAt":"2026-12-11T05:31:59.443Z","builder":"drive-app-builder","phase":"failed","error":"builder returned 422: {\"error\":\"Sovereign validation gate failed: model returned structurally invalid blueprint schema data.\",\"details\":[{\"code\":\"invalid_value\",\"values\":[\"header\",\"sidebar\",\"main\",\"footer\"],\"path\":[\"uiLayout\",\"wireframeBlocks\",2,\"placement\"],\"message\":\"Invalid option: expected one of \\\"header\\\"|\\\"sidebar","failedAt":"2026-12-11T05:32:56.340Z"},"updatedAt":"2026-12-11T05:32:56.340Z"}]}
+{
+  "ideas": [
+    {
+      "id": "idea-mxh0bh2s",
+      "title": "Wire belt MCP into Aether bridge",
+      "notes": "",
+      "complexity": "low",
+      "mvp": "add entry to mcp-servers.json",
+      "eta": "10m",
+      "linkedActions": [
+        {
+          "tool": "aether-bridge",
+          "action": "mount",
+          "linkedAt": "2026-12-10T04:05:17.896Z"
+        }
+      ],
+      "status": "built",
+      "createdAt": "2026-12-10T03:38:07.540Z",
+      "updatedAt": "2026-12-10T04:05:17.834Z"
+    },
+    {
+      "id": "idea-mxh17fbp",
+      "title": "Re-init git in APL (objects/refs lost, git says 'not a repository')",
+      "notes": "",
+      "complexity": "low",
+      "mvp": "git init + initial commit of current tree",
+      "eta": "15m",
+      "linkedActions": [],
+      "status": "built",
+      "createdAt": "2026-12-10T04:02:58.261Z",
+      "updatedAt": "2026-12-10T15:02:06.700Z"
+    },
+    {
+      "id": "idea-mxh17fdd",
+      "title": "Split drive-app-builder server.ts (4,406 lines) into route modules",
+      "notes": "",
+      "complexity": "high",
+      "mvp": "extract /api/health + /api/settings into routes/ module",
+      "eta": "1 day",
+      "linkedActions": [
+        {
+          "tool": "drive-app-builder",
+          "action": "refactor",
+          "linkedAt": "2026-12-10T04:05:17.954Z"
+        },
+        {
+          "tool": "drive-app-builder",
+          "action": "split server.ts per store/outputs/server-ts-split-plan.md (spike done 2026-12-10, GO w/ caveats)",
+          "linkedAt": "2026-12-10T19:15:29.919Z"
+        }
+      ],
+      "status": "built",
+      "createdAt": "2026-12-10T04:02:58.321Z",
+      "updatedAt": "2026-12-11T00:56:43.967Z"
+    },
+    {
+      "id": "idea-mxh17fey",
+      "title": "Wrap P0 memory hub manager.js in a tiny HTTP API with documented schema",
+      "notes": "",
+      "complexity": "med",
+      "mvp": "express: GET/POST issues + snapshots, atomic writes",
+      "eta": "2h",
+      "linkedActions": [
+        {
+          "tool": "memory-hub",
+          "action": "serve",
+          "linkedAt": "2026-12-10T04:05:18.014Z"
+        }
+      ],
+      "status": "built",
+      "createdAt": "2026-12-10T04:02:58.378Z",
+      "updatedAt": "2026-12-10T12:36:54.194Z"
+    },
+    {
+      "id": "idea-mxh17fgm",
+      "title": "Point APL services.toml discovery at belt registry (single source of truth)",
+      "notes": "",
+      "complexity": "med",
+      "mvp": "belt json -> services.toml generator script",
+      "eta": "1h",
+      "linkedActions": [
+        {
+          "tool": "prompt-enhancer",
+          "action": "discover",
+          "linkedAt": "2026-12-10T04:05:18.068Z"
+        }
+      ],
+      "status": "built",
+      "createdAt": "2026-12-10T04:02:58.439Z",
+      "updatedAt": "2026-12-10T12:36:54.254Z"
+    },
+    {
+      "id": "idea-mxhjmlbz",
+      "title": "status-ticker: single-page web app with a live clock and rotating motivational phrases, dark theme, no backend",
+      "notes": "",
+      "complexity": "low",
+      "mvp": "one HTML page with clock + phrase rotator",
+      "eta": "10m",
+      "linkedActions": [],
+      "status": "built",
+      "createdAt": "2026-12-10T12:38:38.975Z",
+      "build": {
+        "startedAt": "2026-12-10T12:42:55.945Z",
+        "builder": "drive-app-builder",
+        "response": {
+          "status": "success",
+          "appName": "Momentum Ticker",
+          "files": [
+            {
+              "path": "index.html",
+              "content": "<!DOCTYPE html>\n<html lang=\"en\" class=\"dark\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <meta name=\"description\" content=\"Momentum Ticker — Time flows. Motivation follows.\">\n  <meta name=\"theme-color\" content=\"#0f172a\">\n  <title>Momentum Ticker</title>\n\n  <!-- Tailwind CSS via CDN -->\n  <script src=\"https://cdn.tailwindcss.com\"></script>\n  \n  <!-- Tailwind Dark Mode Configuration -->\n  <script>\n    tailwind.config = {\n      darkMode: 'class',\n      theme: {\n        extend: {\n          colors: {\n            slate: {\n              950: '#020617',\n              850: '#0f172a',\n              750: '#1e293b',\n              650: '#334155',\n            }\n          },\n          fontFamily: {\n            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],\n          },\n        },\n      },\n    }\n  </script>\n\n  <!-- Lucide Icons -->\n  <script src=\"https://unpkg.com/lucide@latest\"></script>\n\n  <!-- Theme Toggle Button -->\n  <button class='toggle-theme-btn' onclick='toggleTheme()'>Toggle Theme</button>\n</head>\n<body class=\"bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center antialiased\">\n  <div id=\"app\" class=\"w-full max-w-md px-4 sm:px-6 lg:px-8\">\n    <!-- Content will be rendered here by the app -->\n  </div>\n</body>\n</html>"
+            },
+            {
+              "path": "src/js/clock.js",
+              "content": "import { useState, useEffect } from 'react';\n\nexport function LiveClock() {\n  const [time, setTime] = useState(new Date().toLocaleTimeString());\n\n  useEffect(() => {\n    const intervalId = setInterval(() => {\n      setTime(new Date().toLocaleTimeString());\n    }, 1000);\n\n    return () => clearInterval(intervalId);\n  }, []);\n\n  return <div className='text-3xl font-bold'>{time}</div>;\n}"
+            },
+            {
+              "path": "src/js/PhraseManager.js",
+              "content": "import { useState, useEffect } from 'react';\n\nexport class PhraseManager {\n  constructor() {\n    this.phrases = JSON.parse(localStorage.getItem('phrases')) || [];\n    this.currentIndex = 0;\n    this.intervalId = null;\n    this.displayDurationMs = 3000; // Default display duration in milliseconds\n    this.soundEnabled = true; // Default sound enabled\n    this.rotationIntervalMs = 15000; // Default rotation interval in milliseconds\n\n    this.init();\n  }\n\n  init() {\n    if (this.phrases.length > 0) {\n      this.startRotationTimer();\n    }\n  }\n\n  startRotationTimer() {\n    this.intervalId = setInterval(() => {\n      this.rotatePhrase();\n    }, this.rotationIntervalMs);\n  }\n\n  stopRotationTimer() {\n    clearInterval(this.intervalId);\n  }\n\n  rotatePhrase() {\n    const nextIndex = (this.currentIndex + 1) % this.phrases.length;\n    this.currentIndex = nextIndex;\n\n    if (this.soundEnabled) {\n      // Play transition sound here (e.g., using a simple audio file)\n      console.log('Transition sound played');\n    }\n\n    localStorage.setItem('currentPhraseIndex', this.currentIndex);\n  }\n}\n"
+            },
+            {
+              "path": "src/css/theme.css",
+              "content": "/* Theme Toggle Styles */\n\n:root {\n  --theme-color-primary: #0f172a;\n  --theme-color-secondary: #334155;\n}\n\n[data-theme='light'] {\n  --theme-color-primary: #ffffff;\n  --theme-color-secondary: #6b7280;\n}\n\nbody {\n  transition: background-color 0.3s ease, color 0.3s ease;\n}\n\nbutton.toggle-theme-btn {\n  padding: 10px 20px;\n  font-size: 16px;\n  cursor: pointer;\n  border: none;\n  border-radius: 5px;\n  background-color: var(--theme-color-primary);\n  color: #ffffff;\n}\n\nbutton.toggle-theme-btn:hover {\n  background-color: var(--theme-color-secondary);\n}"
+            }
+          ],
+          "commitMessage": "feat(ui): add theme toggle with CSS custom properties"
+        },
+        "savedTo": "store\\outputs\\idea-mxhjmlbz",
+        "builderStatus": "success",
+        "appName": "Momentum Ticker"
+      },
+      "updatedAt": "2026-12-10T12:44:41.437Z"
+    },
+    {
+      "id": "idea-mxieh5i4",
+      "title": "smoke: linkedActions dry-run",
+      "notes": "",
+      "complexity": "low",
+      "mvp": null,
+      "eta": null,
+      "linkedActions": [
+        {
+          "tool": "prompt-enhancer",
+          "action": "C:/Program Files/Git/api/enhance",
+          "linkedAt": "2026-12-11T03:02:22.468Z"
+        }
+      ],
+      "status": "dropped",
+      "createdAt": "2026-12-11T03:02:13.276Z",
+      "updatedAt": "2026-12-11T03:02:22.601Z"
+    },
+    {
+      "id": "idea-mxiehmyf",
+      "title": "smoke2",
+      "notes": "",
+      "complexity": "low",
+      "mvp": null,
+      "eta": null,
+      "linkedActions": [
+        {
+          "tool": "prompt-enhancer",
+          "action": "/api/enhance",
+          "linkedAt": "2026-12-11T03:02:36.068Z"
+        }
+      ],
+      "status": "dropped",
+      "createdAt": "2026-12-11T03:02:35.895Z",
+      "updatedAt": "2026-12-11T03:02:36.190Z"
+    },
+    {
+      "id": "idea-mxijdagz",
+      "title": "a tiny coin-flip web app that shows heads or tails with a flip button",
+      "notes": "created by belt do — routed via llm: It's a local-first AI app factory that takes a spec, breaks it into tasks, builds the app with auto-repair loops, and exports it as a runnable web app.",
+      "complexity": null,
+      "mvp": null,
+      "eta": null,
+      "linkedActions": [],
+      "status": "new",
+      "createdAt": "2026-12-11T05:19:11.171Z",
+      "build": {
+        "startedAt": "2026-12-12T22:30:46.772Z",
+        "builder": "drive-app-builder",
+        "phase": "failed",
+        "error": "builder returned 500: {\"error\":\"Local LLM timed out after 270s. Reasoning models (e.g. Nemotron) can burn thousands of hidden thinking tokens before answering — switch to a faster instruct model for extraction tasks, or raise LOCAL_LLM_TIMEOUT_MS in Settings/.env.\"}",
+        "failedAt": "2026-12-12T22:40:00.729Z"
+      },
+      "updatedAt": "2026-12-12T22:40:00.729Z"
+    }
+  ]
+}
