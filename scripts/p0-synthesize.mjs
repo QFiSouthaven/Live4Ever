@@ -19,16 +19,21 @@ const API = process.env.P0_API || `http://127.0.0.1:${hubTool?.run?.port || 4820
 const target = path.resolve(process.argv[2] || CANON); // absolute: argv, cwd, and hub-project matching all depend on it
 
 const j = async (method, url, body) => {
-  const res = await fetch(API + url, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  return { status: res.status, json: await res.json().catch(() => null) };
+  // never throws: connection refused/timeout come back as status 0 so the
+  // status checks below handle them instead of an unhandled-rejection dump
+  try {
+    const res = await fetch(API + url, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30000),
+    });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  } catch (e) { return { status: 0, error: e.message }; }
 };
 
 // 1. ensure the hub API is up
-let health = await j("GET", "/health").catch(() => ({ status: 0 }));
+let health = await j("GET", "/health");
 if (health.status !== 200) {
   console.error(`P0 API not reachable at ${API} — start it first: belt start memory-hub`);
   process.exit(1);
@@ -57,7 +62,10 @@ if (fs.statSync(resultPath).mtimeMs < startedAt - 5000) {
   console.error(`synthesis-result.json predates this run (${new Date(fs.statSync(resultPath).mtimeMs).toISOString()} < ${new Date(startedAt).toISOString()}) — refusing to push a stale verdict`);
   process.exit(1);
 }
-const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+let result;
+try { result = JSON.parse(fs.readFileSync(resultPath, "utf8")); }
+catch (e) { console.error(`synthesis-result.json is not valid JSON: ${e.message}`); process.exit(1); }
+if (!result || typeof result !== "object") { console.error("synthesis-result.json is not a JSON object"); process.exit(1); }
 
 // 4. resolve the project key in the hub by matching its memoryPath prefix
 const mem = await j("GET", "/memory");
@@ -79,11 +87,12 @@ const log = await j("POST", `/memory/${project}/log`, {
 });
 const existing = (await j("GET", `/memory/${project}`)).json;
 const have = new Set((existing?.issues || []).map((i) => i.message));
-let pushed = 0;
+let pushed = 0, failed = 0;
 for (const issue of result.issues || []) {
   if (have.has(issue.message)) continue;
   const r = await j("POST", `/memory/${project}/issues`, { issue: { type: issue.type, severity: issue.severity, message: issue.message } });
   if (r.status >= 200 && r.status < 300) pushed++;
-  else console.error(`issue POST failed (${r.status}): ${issue.message}`);
+  else { failed++; console.error(`issue POST failed (${r.status}): ${issue.message}`); }
 }
-console.log(`\npushed to hub project "${project}": log=${log.status === 201 ? "ok" : log.status} new-issues=${pushed} (dupes skipped: ${(result.issues || []).length - pushed})`);
+console.log(`\npushed to hub project "${project}": log=${log.status === 201 ? "ok" : log.status} new-issues=${pushed} (dupes skipped: ${(result.issues || []).length - pushed - failed})`);
+if (log.status !== 201 || failed) { console.error("push incomplete — see errors above"); process.exit(1); }

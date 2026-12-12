@@ -96,17 +96,24 @@ function parseServices(text) {
   return { values, unparsed };
 }
 
-/** Verbatim slice of the existing [models] section (header line to next table/EOF). */
+/** Verbatim slice of the existing [models] section, including the doc-comment
+ *  block directly above its header (blank line + contiguous # lines), down to
+ *  the next table header or EOF. Carrying the doc block keeps --write
+ *  idempotent (its own fallback block survives a re-check) and stops
+ *  hand-written [models] docs from being silently dropped. */
 function extractModelsSection(text) {
   if (!text) return null;
   const lines = text.split(/\r?\n/);
   const start = lines.findIndex((l) => l.trim() === "[models]");
   if (start === -1) return null;
+  let docStart = start;
+  if (docStart >= 2 && lines[docStart - 1].trim() === "" && lines[docStart - 2].trim().startsWith("#")) docStart--;
+  while (docStart > 0 && lines[docStart - 1].trim().startsWith("#")) docStart--;
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i++) {
     if (/^\s*\[/.test(lines[i])) { end = i; break; }
   }
-  return lines.slice(start, end).join("\n").replace(/\s+$/, "");
+  return lines.slice(docStart, end).join("\n").replace(/\s+$/, "");
 }
 
 function buildToml(entries, existingText) {
@@ -126,8 +133,10 @@ function buildToml(entries, existingText) {
   ];
   const body = entries.map(([k, url]) => `${k} = ${tomlString(url)}`);
   const preserved = extractModelsSection(existingText);
+  // preserved already carries its own doc block (or none) — no separator, or
+  // re-writing a written file would duplicate the banner and break idempotency
   const models = preserved
-    ? ["", "# ---- Fleet model-defaults table (preserved verbatim from the previous file) ----", "", preserved]
+    ? ["", preserved]
     : [
         "",
         "# ---- Fleet model-defaults table -------------------------------------------",
@@ -143,7 +152,33 @@ function buildToml(entries, existingText) {
 }
 
 function readExisting(target) {
-  try { return fs.readFileSync(target, "utf8"); } catch { return null; }
+  try { return fs.readFileSync(target, "utf8"); }
+  catch (e) {
+    if (e.code === "ENOENT") return null; // genuinely absent
+    // a locked/unreadable file is NOT "absent" — proceeding would skip the backup
+    throw new Error(`cannot read ${target} (${e.code || e.message}) — refusing to proceed`);
+  }
+}
+
+/** Existing comment lines and foreign-table lines that --write regeneration
+ *  would silently drop (they appear nowhere in the generated output). The
+ *  generated header matches itself; [models] (with its doc block) is preserved
+ *  verbatim, so those comments survive. Hand-written comment blocks inside
+ *  [services], a preamble that differs from the generated header, and extra
+ *  tables ([peers]…) land here. */
+function droppableContent(existingText, newText) {
+  const keep = new Set(newText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
+  const dropped = [];
+  let table = null;
+  for (const raw of existingText.split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = line.match(/^\[([^\]]+)\]/);
+    if (m) { table = m[1]; continue; }
+    if (!line) continue;
+    const foreign = table !== null && table !== "services" && table !== "models";
+    if ((foreign || line.startsWith("#")) && !keep.has(line)) dropped.push(foreign ? `[${table}] ${line}` : line);
+  }
+  return dropped;
 }
 
 function check(target, entries) {
@@ -164,6 +199,8 @@ function check(target, entries) {
     if (!(k in expected)) drift.push(`  ? ${k}: present in file but not in belt registry (extra peer?)`);
   }
   for (const line of unparsed) drift.push(`  ? unparsable line in [services] would be dropped by --write: ${line}`);
+  for (const d of droppableContent(existingText, buildToml(entries, existingText)))
+    drift.push(`  ? hand-written content would be dropped by --write: ${d}`);
   if (drift.length === 0) {
     console.log(`IN SYNC — ${target}`);
     console.log(`  [services] matches belt registry (${entries.length} peers)`);
@@ -180,14 +217,27 @@ function write(target, entries) {
   let backup = null;
   if (existingText !== null) {
     const ts = new Date().toISOString().replace(/[-:T]/g, "").replace(/\.\d+Z$/, ""); // e.g. 20261210T153000Z -> 20261210153000
-    backup = `${target}.bak-${ts}`;
-    fs.writeFileSync(backup, existingText, "utf8");
+    backup = `${target}.bak-${ts}-${process.pid}`; // pid suffix: two writes in one second must not clobber each other's backup
+    try { fs.writeFileSync(backup, existingText, "utf8"); }
+    catch (e) { throw new Error(`could not back up ${target} (${e.message}) — nothing written`); }
   }
   const payload = buildToml(entries, existingText);
+  const dropped = existingText ? droppableContent(existingText, payload) : [];
+  if (dropped.length) {
+    console.error(`warn: --write drops ${dropped.length} hand-written line(s) it cannot regenerate:`);
+    for (const d of dropped.slice(0, 20)) console.error(`  - ${d}`);
+    if (dropped.length > 20) console.error(`  … and ${dropped.length - 20} more`);
+    console.error("  (the backup has the original — restore from it if these mattered)");
+  }
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.tmp`;
-  fs.writeFileSync(tmp, payload, "utf8");
-  fs.renameSync(tmp, target); // atomic-ish, same dir (mirrors lab/onboarding.py)
+  const tmp = `${target}.tmp-${process.pid}`; // pid suffix: concurrent writers must not share one tmp
+  try {
+    fs.writeFileSync(tmp, payload, "utf8");
+    fs.renameSync(tmp, target); // atomic-ish, same dir (mirrors lab/onboarding.py)
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
+    throw new Error(`write to ${target} failed: ${e.message}`);
+  }
   console.log(`Wrote ${target}`);
   if (backup) console.log(`Backup of previous file: ${backup}`);
   else console.log("No previous file existed — nothing backed up.");
@@ -223,4 +273,5 @@ function main(argv) {
   return 0;
 }
 
-process.exit(main(process.argv.slice(2)));
+try { process.exit(main(process.argv.slice(2))); }
+catch (e) { console.error(`services-toml: ${e.message || e}`); process.exit(2); }

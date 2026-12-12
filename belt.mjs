@@ -36,7 +36,7 @@ function parseFlags(arr) {
 // Detached `belt idea build <id>` dispatch (shared by `idea build --async` and `belt do`).
 function dispatchBuild(id, extraArgs = []) {
   fs.mkdirSync(lib.LOGS_DIR, { recursive: true });
-  const logPath = path.join(lib.LOGS_DIR, `build-${id}.log`);
+  const logPath = path.join(lib.LOGS_DIR, `build-${path.basename(String(id))}.log`);
   const fd = fs.openSync(logPath, "a");
   const child = spawn(process.execPath, [path.join(lib.HUB, "belt.mjs"), "idea", "build", id, ...extraArgs],
     { cwd: lib.HUB, detached: true, stdio: ["ignore", fd, fd], windowsHide: true });
@@ -61,7 +61,9 @@ const commands = {
   },
   async start([id]) {
     if (id === "--all") {
-      for (const r of await lib.startAll()) console.log(`${r.ok ? "[ok]  " : "[skip]"} ${r.id}: ${r.message}`);
+      const rs = await lib.startAll();
+      for (const r of rs) console.log(`${r.ok ? "[ok]  " : "[skip]"} ${r.id}: ${r.message}`);
+      if (rs.some((r) => !r.ok)) process.exitCode = 1; // an all-failed --all must not exit 0
       return;
     }
     const r = await lib.startTool(id);
@@ -73,6 +75,7 @@ const commands = {
     if (id === "--all") {
       const rs = await lib.stopAll();
       if (!rs.length) { console.log("nothing tracked as running"); return; }
+      if (rs.some((r) => !r.ok)) process.exitCode = 1; // failed stops must not exit 0
       for (const r of rs) console.log(`${r.ok ? "[ok]  " : "[!!]  " } ${r.id}: ${r.message}`);
       return;
     }
@@ -90,6 +93,7 @@ const commands = {
       const s = await lib.startTool(id);
       if (!s.ok) { console.error(s.message); process.exitCode = 1; return; }
       for (let i = 0; i < 30 && !(await lib.portOpen(t.run.port)); i++) await new Promise((r) => setTimeout(r, 1000));
+      if (!(await lib.portOpen(t.run.port))) { console.error(`:${t.run.port} still closed after the start attempt — opening anyway`); process.exitCode = 1; }
     }
     spawn(`start "" "${url}"`, { shell: true, stdio: "ignore", windowsHide: true });
     console.log(`opened ${url}`);
@@ -122,7 +126,7 @@ const commands = {
   },
   async doctor(args) {
     const results = await lib.doctorAll();
-    if (args.includes("--json")) { console.log(JSON.stringify({ checked: results.length, problems: results.filter((r) => !r.ok).length, results }, null, 2)); return; }
+    if (args.includes("--json") || args.some((a) => a.startsWith("--json="))) { console.log(JSON.stringify({ checked: results.length, problems: results.filter((r) => !r.ok).length, results }, null, 2)); return; }
     let problems = 0;
     console.log(`doctor: checking ${results.length} tools\n`);
     for (const r of results) {
@@ -169,7 +173,9 @@ const commands = {
       if (!i) { console.error("usage: belt idea link <idea-id> <tool-id> <action>"); process.exitCode = 1; return; }
       console.log(`linked ${args[2]}:${args[3] || "use"} -> ${i.id}`);
     } else if (sub === "build") {
-      if (!args[1]) { console.error("usage: belt idea build <idea-id> [--dry-run] [--async] [--no-verify]"); process.exitCode = 1; return; }
+      // a flag in the id slot would be dispatched as the id: `idea build --async`
+      // (no id) re-spawns itself detached, forever — reject flags here
+      if (!args[1] || args[1].startsWith("--")) { console.error("usage: belt idea build <idea-id> [--dry-run] [--async] [--no-verify]"); process.exitCode = 1; return; }
       const dryRun = args.includes("--dry-run");
       const noVerify = args.includes("--no-verify");
       // same live-marker guard the dashboard enforces — two terminals (or CLI +
@@ -200,6 +206,7 @@ const commands = {
         if (r.response) console.log(JSON.stringify(r.response, null, 2).slice(0, 2000));
       }
     } else if (sub === "export") {
+      if (args[1] && args[1].startsWith("--")) { console.error("usage: belt idea export [dest.json]"); process.exitCode = 1; return; }
       const dest = args[1] || path.join(lib.OUTPUTS_DIR, "ideas-export.json");
       fs.mkdirSync(path.dirname(path.resolve(dest)), { recursive: true });
       fs.writeFileSync(dest, JSON.stringify(lib.loadIdeas(), null, 2) + "\n");
@@ -224,7 +231,8 @@ const commands = {
       lib.writeJson(lib.IDEAS_FILE, store);
       console.log(`imported ${added} new idea(s) (${incoming.ideas.length - added - skipped} already present${skipped ? `, ${skipped} skipped: missing id` : ""})`);
     } else if (sub === "status") {
-      const st = args[2] || "noted";
+      if (!args[2]) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
+      const st = args[2];
       // same enum the dashboard and MCP enforce — a typo'd status strands the idea
       if (!["new", "noted", "building", "built", "dropped"].includes(st)) {
         console.error(`status must be one of: new, noted, building, built, dropped`); process.exitCode = 1; return;
@@ -232,7 +240,7 @@ const commands = {
       const i = lib.setIdeaStatus(args[1], st);
       if (!i) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
       console.log(`${i.id} -> ${i.status}`);
-    } else console.log("usage: belt idea add|list|next|show|link|status ...");
+    } else { console.error("usage: belt idea add|list|next|show|link|status ..."); process.exitCode = 1; }
   },
   async logs([id, n]) {
     if (!id) { console.error("usage: belt logs <id> [n]"); process.exitCode = 1; return; }
@@ -310,7 +318,7 @@ const commands = {
   },
   async llm(args) {
     const prompt = args[0];
-    if (!prompt) { console.error('usage: belt llm "prompt" [--model name] [--system "..."] [--max-tokens N]'); process.exitCode = 1; return; }
+    if (!prompt || prompt.startsWith("--")) { console.error('usage: belt llm "prompt" [--model name] [--system "..."] [--max-tokens N]  (prompt comes first)'); process.exitCode = 1; return; }
     const opt = parseFlags(args.slice(1));
     const r = await lib.llmChat(prompt, {
       model: typeof opt.model === "string" ? opt.model : undefined,
@@ -321,18 +329,31 @@ const commands = {
     console.log(r.text);
   },
   remember(args) {
-    const flag = (name) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? { i, v: args[i + 1] } : null; };
+    // accepts "--tool x" and "--tool=x" (parseFlags parity) — the = form used
+    // to land inside the remembered text with no tag at all
+    const flag = (name) => {
+      const i = args.findIndex((a) => a === name || a.startsWith(name + "="));
+      if (i < 0) return null;
+      if (args[i].length > name.length + 1) return { drop: [i], v: args[i].slice(name.length + 1) };
+      return args[i + 1] && !args[i + 1].startsWith("--") ? { drop: [i, i + 1], v: args[i + 1] } : null;
+    };
     const t = flag("--tool"), k = flag("--kind");
-    const text = args.filter((_, i) => (t ? i !== t.i && i !== t.i + 1 : true) && (k ? i !== k.i && i !== k.i + 1 : true)).join(" ");
+    const drop = new Set([...(t ? t.drop : []), ...(k ? k.drop : [])]);
+    const text = args.filter((_, i) => !drop.has(i)).join(" ");
     if (!text) { console.error('usage: belt remember "text" [--tool id] [--kind label]'); process.exitCode = 1; return; }
     const r = lib.remember(text, "belt", { tool: t?.v || null, kind: k?.v || null });
     console.log(`remembered${t?.v ? ` [tool:${t.v}]` : ""}${k?.v ? ` [kind:${k.v}]` : ""}${r.mirrored ? " (mirrored to P0 memory hub)" : ""}.`);
   },
   memory(args) {
-    const flag = (name) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? { i, v: args[i + 1] } : null; };
+    const flag = (name) => {
+      const i = args.findIndex((a) => a === name || a.startsWith(name + "="));
+      if (i < 0) return null;
+      if (args[i].length > name.length + 1) return { drop: [i], v: args[i].slice(name.length + 1) };
+      return args[i + 1] && !args[i + 1].startsWith("--") ? { drop: [i, i + 1], v: args[i + 1] } : null;
+    };
     const g = flag("--grep"), t = flag("--tool");
     const skip = new Set();
-    for (const f of [g, t]) if (f) { skip.add(f.i); skip.add(f.i + 1); }
+    for (const f of [g, t]) if (f) for (const i of f.drop) skip.add(i);
     const n = Number(args.filter((a, i) => !skip.has(i))[0]) || (g || t ? 1000 : 20);
     let entries = lib.memoryTail(n, { tool: t?.v || null });
     if (g) entries = entries.filter((e) => String(e.text || "").toLowerCase().includes(g.v.toLowerCase()));
@@ -358,7 +379,7 @@ const commands = {
       if (!src.startsWith(lib.OUTPUTS_DIR + path.sep)) { console.error("output name escapes the store"); process.exitCode = 1; return; }
       if (!fs.existsSync(src)) { console.error("no such output"); process.exitCode = 1; return; }
       console.log(src);
-    } else console.log("usage: belt output save|list|copy ...");
+    } else { console.error("usage: belt output save|list|copy ..."); process.exitCode = 1; }
   },
   add(args) {
     const r = spawnSync(process.execPath, [path.join(lib.HUB, "scripts", "belt-add.mjs"), ...args], { stdio: "inherit" });
@@ -445,8 +466,10 @@ const commands = {
 };
 
 const [cmd, ...rest] = process.argv.slice(2);
-if (Object.prototype.hasOwnProperty.call(commands, cmd)) await commands[cmd](rest);
-else console.log(`belt — Live4Ever tool belt
+if (Object.prototype.hasOwnProperty.call(commands, cmd)) {
+  try { await commands[cmd](rest); }
+  catch (e) { console.error(`belt ${cmd}: ${(e && e.message) || e}`); process.exitCode = 1; } // clean line, not a stack dump (EPERM stores, EISDIR dests, …)
+} else { console.log(`belt — Live4Ever tool belt
 
 usage:
   belt list [--json] | info <id> | start <id|--all> | stop <id|--all> | status [--json] | doctor
@@ -464,4 +487,4 @@ usage:
   belt add <path> [--id slug] [--port N] [--write]  :: draft a manifest for a new project
   belt serve   :: web dashboard on :4810 (foreground)
   belt test [<id>|--all] :: self-test, one tool's suite, or all suites
-  belt json`);
+  belt json`); process.exitCode = 1; } // unknown command is an error, not a success

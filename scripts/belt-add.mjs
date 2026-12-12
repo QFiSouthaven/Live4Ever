@@ -59,8 +59,10 @@ function parseArgs(argv) {
   if (!fs.existsSync(opts.target) || !fs.statSync(opts.target).isDirectory())
     fail(`not a directory: ${opts.target}`);
   if (opts.port != null) {
+    // Number("0x1a") === 26 — require plain decimal digits
+    if (!/^\d+$/.test(String(opts.port).trim())) fail(`--port must be a decimal integer 1-65535, got "${opts.port}"`);
     const n = Number(opts.port);
-    if (!Number.isInteger(n) || n < 1 || n > 65535) fail(`--port must be an integer 1-65535, got "${opts.port}"`);
+    if (n < 1 || n > 65535) fail(`--port must be an integer 1-65535, got "${opts.port}"`);
     opts.port = n;
   }
   if (opts.id != null && !/^[a-z0-9][a-z0-9-]*$/.test(opts.id))
@@ -333,6 +335,10 @@ const targetClash = existing.find((t) => t.path && normPath(path.resolve(t.path)
 if (targetClash) fail(`this directory is already registered as "${targetClash.id}" (${targetClash.__file})`);
 
 const { manifest, inferred, uncertain } = infer(opts.target, opts);
+if (manifest.run?.port) {
+  const clash = existing.find((t) => t.run?.port === manifest.run.port);
+  if (clash) console.error(`belt-add: warn — port ${manifest.run.port} is already used by "${clash.id}" — pick another --port`);
+}
 
 if (existing.some((t) => t.id === manifest.id))
   fail(`id "${manifest.id}" (from directory name) collides with an existing tool — pass --id <slug>`);
