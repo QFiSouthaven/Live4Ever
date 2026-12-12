@@ -18,5 +18,5 @@
   "docs": ["p1Oldcomp/README.md", "memory.json"],
   "status": "runnable",
   "tags": ["memory", "agents", "files"],
-  "notes": "CANONICAL tree is E:\\P0\\p1Oldcomp — the copy at E:\\p1Oldcomp is stale (broken agent.js). HTTP API lives in E:\\P0\\memory-api.js (belt start memory-hub); direct JSON-file access also works. p2/p3 are empty stubs."
+  "notes": "CANONICAL tree is E:\\P0\\p1Oldcomp — the copy at E:\\p1Oldcomp is stale (agent.js parses but its ../memory/manager dep is absent — see E:\\p1Oldcomp\\DEPRECATED.md). HTTP API lives in E:\\P0\\memory-api.js (belt start memory-hub); direct JSON-file access also works. p2/p3 are empty stubs."
 }

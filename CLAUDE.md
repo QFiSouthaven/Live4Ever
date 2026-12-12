@@ -12,9 +12,10 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
 
 - `belt.mjs` / `belt.cmd` — CLI: `list | info | start <id|--all> | stop <id|--all> |
   status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start]
-  [--save [name]] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> | watch [secs] |
+  [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to 60s for the port) | watch [secs] |
   backup | report | serve | test [<id|--all>] | json` (test with an id runs that
-  tool's own suite; `json` dumps full belt state for machine use). `call --start` auto-starts the tool and waits for its port; `route` is the
+  tool's own suite, killed after 10 min if hung; backup nudges you to prune once
+  `backups/` holds >10 snapshots; `json` dumps full belt state for machine use). `call --start` auto-starts the tool and waits for its port; `route` is the
   wish→tool router (LLM-assisted pick, lexical fallback); `do "wish"` is the one-shot
   wish→route→act path (app-builder wish → idea + detached verified build; other picks
   return a ready `belt call` hint).
@@ -41,7 +42,8 @@ app), `toolLogPath`, `tailLog`, …)
   dropping a new manifest, or draft one by scanning a project: `belt add <path>
   [--write]` (read-only scan until `--write`, never overwrites).
 - `store/` — `ideas.json` (creative-idea pipeline: complexity/mvp/eta + linked
-  actions), `memory.jsonl` (shared memory log; mirrored to `E:\P0\memory.json`
+  actions; a transient `ideas.json.lock/` dir appears during writes — cross-process
+  lock, stolen after 5s, not corruption), `memory.jsonl` (shared memory log; mirrored to `E:\P0\memory.json`
   when E: is mounted), `outputs/` (saved artifacts), `runtime.json` (pids;
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
@@ -108,3 +110,6 @@ app), `toolLogPath`, `tailLog`, …)
 9. `L4E_TOOLS_DIR` / `L4E_STORE_DIR` / `L4E_P0_MEMORY` redirect the registry,
    stores, and P0 mirror (test seams) — if set in your environment the belt
    reads/writes those dirs, not the hub defaults (warns once at import).
+   `L4E_BACKUP_DIR` redirects `belt backup`'s output root; `L4E_LMSTUDIO_BASE`/
+   `L4E_OLLAMA_BASE` redirect the LLM backends (these three do NOT trigger the
+   import warning).

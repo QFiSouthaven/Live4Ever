@@ -5,7 +5,7 @@
   "kind": "service",
   "summary": "Local-first AI app factory: spec ingestion -> Kanban tasks -> build -> auto-repair loop (<=3 rounds) -> export/ZIP -> Tauri packaging. AI via LM Studio/Ollama, zero cloud.",
   "capabilities": [
-    "REST on 127.0.0.1:3210: /api/analyze-spec, /api/build-task, /api/finish-task, /api/request, /api/repair-build, /api/export-app, /api/package-app, /api/monitor, /api/health",
+    "REST on 127.0.0.1:3210: /api/analyze-spec, /api/build-task, /api/finish-task, /api/request, /api/repair-build, /api/export-app, /api/package-app, /api/verify-build (+ /api/verify-build/<jobId> poll), /api/monitor, /api/health",
     "module.json declarative manifest (consumed by the Aether bridge)",
     "regression suite: npm run harness (~26 specimens, never binds 3210)",
     "generated-apps/ holds previously built apps"
@@ -30,7 +30,7 @@
     "rest",
     "codegen"
   ],
-  "notes": "Port 3210 is FROZEN (Aether bridge expects it). tsc --noEmit passes. Server needs manual restart after server.ts edits (tsx, no watch). README.md is stale boilerplate — trust AGENTS.md.",
+  "notes": "Port 3210 is FROZEN (Aether bridge expects it). tsc --noEmit passes. Server needs manual restart after server.ts edits (tsx, no watch).",
   "test": {
     "cmd": "npm run harness"
   }

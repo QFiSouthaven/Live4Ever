@@ -24,11 +24,11 @@ belt add <path>                  :: draft a manifest for a new project (--write 
 belt memory --grep <text>        :: search the shared memory log
 belt start --all / stop --all    :: boot or stop the whole belt
 belt watch [secs]                :: live one-line status loop
-belt backup                      :: snapshot hub state to backups/belt-<ts>/
+belt backup                      :: snapshot hub state to backups/belt-<ts>/ (nudges to prune past 10)
 belt test                        :: belt self-test
-belt test <tool-id>              :: run a tool's OWN suite (pytest/harness/vitest/selftest)
+belt test <tool-id>              :: run a tool's OWN suite (pytest/harness/vitest/selftest; killed after 10 min)
 belt test --all                  :: every tool suite, one scoreboard
-belt open <id>                   :: start (if needed) + open in browser
+belt open <id>                   :: start (waits up to 60s for the port) + open in browser
 belt idea export [file] / import <file>  :: portable idea store
 belt report                      :: markdown snapshot -> store/outputs/
 belt serve                       :: web dashboard on http://127.0.0.1:4810
