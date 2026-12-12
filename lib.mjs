@@ -25,8 +25,10 @@ export const LOGS_DIR = path.join(STORE, "logs");
 // every read/write — say so once, loudly, outside the test runner where it's expected
 if ((process.env.L4E_TOOLS_DIR || process.env.L4E_STORE_DIR || process.env.L4E_P0_MEMORY) && !process.env.NODE_TEST_CONTEXT)
   console.error(`warn: L4E_*_DIR seam active — tools=${TOOLS_DIR} store=${STORE} (hub defaults NOT used)`);
-export const LMSTUDIO_BASE = "http://127.0.0.1:1234";
-export const OLLAMA_BASE = "http://127.0.0.1:11434";
+// L4E_LMSTUDIO_BASE / L4E_OLLAMA_BASE redirect the LLM backends (test seam —
+// lets tests point routeWish/llmChat at fakes instead of the real LM Studio)
+export const LMSTUDIO_BASE = process.env.L4E_LMSTUDIO_BASE || "http://127.0.0.1:1234";
+export const OLLAMA_BASE = process.env.L4E_OLLAMA_BASE || "http://127.0.0.1:11434";
 
 // basename() is load-bearing: belt_logs/MCP pass user-supplied ids, and
 // path.join would happily normalize "../.." out of LOGS_DIR
@@ -35,10 +37,25 @@ export const toolLogPath = (id) => path.join(LOGS_DIR, `${path.basename(String(i
 /** Last n lines of a tool's captured log as a string ("" if no log yet or empty). */
 export async function tailLog(id, n = 40) {
   const p = toolLogPath(id);
-  if (!fs.existsSync(p)) return "";
-  const lines = fs.readFileSync(p, "utf8").replace(/\r\n?/g, "\n").split("\n");
-  while (lines.length && lines[lines.length - 1] === "") lines.pop();
-  return lines.slice(-Math.max(1, Number(n) || 40)).join("\n");
+  let size;
+  try { size = fs.statSync(p).size; } catch { return ""; }
+  if (!size) return "";
+  const want = Math.max(1, Number(n) || 40);
+  // read only the tail bytes: belt-started logs never rotate, and a full
+  // readFileSync of a GB log stalls the long-lived MCP server (3× copies)
+  const len = Math.min(size, Math.max(want * 8192, 65536));
+  const fd = fs.openSync(p, "r");
+  try {
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    let text = buf.toString("utf8").replace(/\r\n?/g, "\n");
+    if (size > len) text = text.slice(text.indexOf("\n") + 1); // drop partial first line
+    const lines = text.split("\n");
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    return lines.slice(-want).join("\n");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 // L4E_P0_MEMORY redirects the P0 mirror too — hermetic tests point it at a
 // temp file so the mirror path is testable without E: (and never touches it)
@@ -452,7 +469,16 @@ export function httpRequest(method, url, body, timeoutMs = 30000) {
       (res) => {
         let data = "";
         res.setEncoding("utf8");
-        res.on("data", (c) => { data += c; });
+        // cap buffered response (serve.mjs caps inbound bodies at 64 KB; the
+        // outbound client had no equivalent — one huge tool response OOMs belt)
+        res.on("data", (c) => {
+          if (data.length > 64 * 1024 * 1024) {
+            res.destroy();
+            resolve({ status: 0, error: "response exceeded 64 MB cap", json: null, text: "" });
+            return;
+          }
+          data += c;
+        });
         // server died mid-body: keep the never-throws contract instead of an
         // uncaught ECONNRESET on the response stream (would kill the MCP server)
         res.on("error", (e) => resolve({ status: 0, error: e.code || e.message, json: null, text: "" }));
@@ -507,7 +533,7 @@ export async function restCall(id, method = "GET", urlPath = "/", body = null, {
   const r = await httpRequest(methodUp, url, payload, timeoutMs);
   if (r.status === 0) return { ok: false, message: `request to ${url} failed: ${r.error}` };
   return {
-    ok: r.status < 400,
+    ok: r.status < 300, // 3xx from a local tool is a redirect we don't follow — not a success
     method: methodUp,
     url,
     status: r.status,
@@ -520,7 +546,11 @@ export async function restCall(id, method = "GET", urlPath = "/", body = null, {
 async function ollamaChat(prompt, { model, system, maxTokens } = {}) {
   const tags = await httpRequest("GET", `${OLLAMA_BASE}/api/tags`, null, 3000);
   if (tags.status === 0 || tags.status >= 400 || !tags.json?.models?.length) return null;
-  const useModel = model || tags.json.models[0].name;
+  const names = tags.json.models.map((m) => m.name);
+  // NEVER POST a model Ollama doesn't have: Ollama auto-PULLS unknown names
+  // (multi-GB download) — model management on this machine is operator-only
+  if (model && !names.includes(model)) return null;
+  const useModel = model || names[0];
   const messages = [];
   if (system) messages.push({ role: "system", content: String(system) });
   messages.push({ role: "user", content: String(prompt) });
@@ -548,7 +578,15 @@ export async function llmChat(prompt, { model, system, maxTokens } = {}) {
   else {
     // Small ladder: reasoning models can burn the whole budget on hidden thinking
     // tokens and answer empty — try up to 3 loaded models before giving up.
-    const candidates = model ? [model] : models.json.data.slice(0, 3).map((m) => m.id);
+    // An explicit model must actually be loaded: LM Studio answers ANY model
+    // name from its loaded set (a typo silently gets another model's answer),
+    // and Ollama auto-pulls unknown names — model management is operator-only.
+    const loaded = models.json.data.map((m) => m.id);
+    let candidates;
+    if (model && !loaded.includes(model)) {
+      lmError = `model "${model}" is not loaded in LM Studio (loaded: ${loaded.join(", ") || "none"})`;
+      candidates = []; // skip the ladder; ollamaChat applies the same guard
+    } else candidates = model ? [model] : loaded.slice(0, 3);
     const messages = [];
     if (system) messages.push({ role: "system", content: String(system) });
     messages.push({ role: "user", content: String(prompt) });
@@ -633,7 +671,30 @@ export async function routeWish(wish, { useLlm = true, tools = loadTools() } = {
 
 // -------------------------------------------------------------- idea store
 
-export const loadIdeas = () => readJson(IDEAS_FILE, { ideas: [] });
+export function loadIdeas() {
+  const store = readJson(IDEAS_FILE, { ideas: [] });
+  // a valid-JSON-but-mis-shaped file ({} or []) makes every consumer crash
+  // (.ideas.length/.some/.map) — quarantine it like runtime() does so the
+  // idea pipeline and dashboard recover instead of wedging on a TypeError
+  if (!store || typeof store !== "object" || !Array.isArray(store.ideas)) {
+    let moved = "";
+    try {
+      const q = `${IDEAS_FILE}.corrupt-${nowIso().replace(/[:.]/g, "-")}`;
+      fs.renameSync(IDEAS_FILE, q);
+      moved = ` — moved aside to ${path.basename(q)}`;
+    } catch { /* locked or already gone — warn and fall back anyway */ }
+    console.error(`warn: ideas.json is not {ideas:[...]} — starting fresh${moved}`);
+    return { ideas: [] };
+  }
+  // null/scalar entries inside the array crash every consumer too (i.build,
+  // pad(i.id)) — drop them loudly rather than let serve 500 on every idea panel
+  const bad = store.ideas.filter((i) => !i || typeof i !== "object").length;
+  if (bad) {
+    console.error(`warn: ideas.json had ${bad} non-object entr${bad === 1 ? "y" : "ies"} — dropped`);
+    store.ideas = store.ideas.filter((i) => i && typeof i === "object");
+  }
+  return store;
+}
 
 export function addIdea({ title, notes, complexity, mvp, eta }) {
   const store = loadIdeas();

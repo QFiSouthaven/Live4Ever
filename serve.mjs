@@ -21,7 +21,7 @@
 import http from "node:http";
 import {
   loadTools, listToolsStatus, statusAll, loadIdeas, memoryTail, listOutputs,
-  startTool, stopTool, startAll, stopAll, doctorAll, addIdea, setIdeaStatus, remember, buildIdea, doWish, nowIso,
+  startTool, stopTool, startAll, stopAll, doctorAll, addIdea, setIdeaStatus, remember, buildIdea, doWish, nowIso, findTool,
   runtime, pidAlive,
 } from "./lib.mjs";
 
@@ -201,6 +201,10 @@ async function handleApi(method, pathname, req) {
       const live = !dryRun && bp && (bp.phase === "generating" || bp.phase === "verifying" || bp.phase === "executing")
         && Date.now() - Date.parse(bp.startedAt || 0) < 45 * 60 * 1000;
       if (live) return { status: 409, body: { ok: false, message: `build already in flight (${bp.phase}) — watch: belt idea show ${b.id}` } };
+      // buildIdea fails synchronously when the builder isn't registered — don't
+      // answer started:true and toast "build started" for a build that never runs
+      if (!dryRun && !findTool("drive-app-builder")?.run?.port)
+        return { status: 400, body: { ok: false, message: "drive-app-builder is not registered with a port — nothing was started" } };
       // Fire-and-forget: a real build takes minutes (builder auto-start + long
       // POST + optional verify job). The page learns the outcome via the 5s
       // /api/state refresh.
@@ -213,7 +217,7 @@ async function handleApi(method, pathname, req) {
     case "/api/do": {
       if (!b.wish || !String(b.wish).trim()) return bad("missing wish");
       const wish = String(b.wish).trim();
-      const dryRun = b.dryRun === true;
+      const dryRun = b.dryRun === true || b.dryRun === "true"; // same string form as /api/idea-build
       // Routing takes ~10s when the local LLM answers (routeWish falls back to
       // lexical scoring when it doesn't); the page disables its button while
       // waiting. autoBuild stays false — the page builds via /api/idea-build.

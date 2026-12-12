@@ -93,6 +93,10 @@ const handlers = {
     // schema declares all three required — enforce it, or a typo'd key
     // ("methd") silently degrades to GET /
     need(id, "id"); need(method, "method"); need(p, "path");
+    // the CLI's "@file" body form is an undocumented local file-read primitive
+    // over MCP — the schema declares body as an object, so hold the line
+    if (typeof body === "string" && body.trimStart().startsWith("@"))
+      return { error: 'body must be a JSON object over MCP (the CLI-only "@file" form is not accepted here)' };
     return await lib.restCall(id, method, p, body, { autoStart: bool(autoStart) });
   },
   belt_route: async ({ wish, useLlm }) => {
@@ -196,7 +200,19 @@ rl.on("line", (line) => {
   let msg;
   try { msg = JSON.parse(line); }
   catch { replyErr(null, -32700, "parse error"); return; }
-  if (msg === null || typeof msg !== "object" || Array.isArray(msg)) { replyErr(null, -32600, "invalid request"); return; }
+  if (msg === null || typeof msg !== "object") { replyErr(null, -32600, "invalid request"); return; }
+  if (Array.isArray(msg)) {
+    // JSON-RPC batch: answer per element, not with one blanket error
+    if (!msg.length) { replyErr(null, -32600, "empty batch"); return; }
+    for (const m of msg) {
+      if (m === null || typeof m !== "object" || Array.isArray(m)) { replyErr(null, -32600, "invalid request"); continue; }
+      handle(m).catch((e) => replyErr(m.id ?? null, -32603, e.message));
+    }
+    return;
+  }
+  // null id on a request is reserved for error responses — answering nothing
+  // here would hang a client waiting on it
+  if (msg.id === null && msg.method) { replyErr(null, -32600, "request id must not be null"); return; }
   handle(msg).catch((e) => replyErr(msg.id ?? null, -32603, e.message));
 });
 rl.on("close", () => { stdinClosed = true; maybeExit(); });

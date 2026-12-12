@@ -361,7 +361,8 @@ console.log(header);
 console.log(JSON.stringify(manifest, null, 2));
 
 if (opts.write) {
-  writeJson(dest, manifest);
+  try { writeJson(dest, manifest); }
+  catch (e) { console.error(`belt-add: cannot write ${dest}: ${e.message}`); process.exit(1); }
   console.error(`belt-add: wrote ${dest}`);
 } else {
   console.error(`belt-add: dry run — re-run with --write to create ${dest}`);

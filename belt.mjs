@@ -225,7 +225,11 @@ const commands = {
         // make linkIdea/setIdeaStatus find() the wrong idea — refuse them.
         if (!i || typeof i.id !== "string") { skipped++; continue; }
         if (typeof i.title !== "string") i.title = "";
-        if (!i.status) i.status = "new";
+        // a non-string/unknown status bricks `idea list` (padEnd), and an
+        // imported build marker (esp. future startedAt) wedges the in-flight
+        // guard forever — import is idea content, not live build state
+        if (typeof i.status !== "string" || !["new", "noted", "building", "built", "dropped"].includes(i.status)) i.status = "new";
+        delete i.build;
         if (!have.has(i.id)) { store.ideas.push(i); added++; have.add(i.id); } // in-file dupes too
       }
       lib.writeJson(lib.IDEAS_FILE, store);

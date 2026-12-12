@@ -87,7 +87,7 @@ function parseServices(text) {
   let inServices = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (/^\[/.test(line)) { inServices = /^\[services\](\s+#.*)?$/.test(line); continue; }
+    if (/^\[/.test(line)) { inServices = /^\[services\]\s*(#.*)?$/.test(line); continue; }
     if (!inServices || line === "" || line.startsWith("#")) continue;
     const m = line.match(/^([A-Za-z0-9_-]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/);
     if (m) values[m[1]] = m[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
@@ -104,7 +104,14 @@ function parseServices(text) {
 function extractModelsSection(text) {
   if (!text) return null;
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((l) => /^\[models\](\s+#.*)?$/.test(l.trim()));
+  // header may carry a trailing comment with zero spaces before # (valid TOML);
+  // triple-quote parity keeps a bare [models] line inside a multi-line string
+  // from being mistaken for the section header
+  let start = -1, inMulti = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (((lines[i].match(/"""/g) || []).length) % 2) { inMulti = !inMulti; continue; }
+    if (!inMulti && /^\[models\]\s*(#.*)?$/.test(lines[i].trim())) { start = i; break; }
+  }
   if (start === -1) return null;
   let docStart = start;
   if (docStart >= 2 && lines[docStart - 1].trim() === "" && lines[docStart - 2].trim().startsWith("#")) docStart--;
