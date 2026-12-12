@@ -51,7 +51,8 @@ its working skeleton; every box maps to something concrete.
 4. **P0 memory hub** — file contract (`E:\P0\memory.json` + per-project
    `memory/` folders) AND an HTTP API (`belt start memory-hub` → :4820,
    `E:\P0\memory-api.js`). `belt remember` mirrors into the hub activityLog.
-5. **HTTP REST** — every service tool exposes `/api/health`; `belt call <id>
+5. **HTTP REST** — service tools expose a health endpoint (`/api/health` on
+   most; aether-bridge answers at root); `belt call <id>
    <METHOD> <path>` routes any REST call through the registry (loopback-only).
 6. **APL service discovery** — `scripts/services-toml.mjs` syncs the belt
    registry into `%LOCALAPPDATA%\swarm\services.toml` (belt = source of truth).

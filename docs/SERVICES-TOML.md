@@ -68,8 +68,10 @@ Belt id → peer name mapping (hardcoded in the script):
 | `apl-development` | `development`     |
 
 `[models]` is not derivable from the belt (it pins which LLM each APL role
-runs). On `--write` it is **preserved verbatim** from the existing file; a
-fresh file gets the commented template from APL's `lab/onboarding.py`.
+runs). On `--write` the `[models]` table is **preserved verbatim** from the
+existing file (from the `[models]` line onward — free-text comment blocks
+that sit *above* `[models]` are not kept); a fresh file gets the commented
+template from APL's `lab/onboarding.py`.
 
 ## Usage
 
@@ -83,8 +85,10 @@ node scripts/services-toml.mjs --out PATH # override target (testing)
 - `--write` first copies any existing file to `services.toml.bak-<timestamp>`
   next to it (e.g. `services.toml.bak-20261210113934`), then writes
   atomically (tmp file + rename, same trick as `lab/onboarding.py`).
-- `--check` compares only the `[services]` map semantically (missing /
-  changed / extra keys). Exit 0 = in sync, 1 = drift, 2 = usage error.
+- `--check` compares the `[services]` map semantically (missing /
+  changed / extra keys) and flags any unparsable line inside `[services]`
+  (those would be silently dropped by `--write`). Exit 0 = in sync, 1 = drift,
+  2 = usage error.
 - Suggested cadence: run `--check` in a morning routine or before booting the
   APL umbrella (`python lab/launch.py` in `C:\Dev\Claude\Projects\APL`).
 

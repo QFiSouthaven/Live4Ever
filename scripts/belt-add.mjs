@@ -328,7 +328,8 @@ if (opts.id && existing.some((t) => t.id === opts.id)) {
   const clash = existing.find((t) => t.id === opts.id);
   fail(`id "${opts.id}" collides with existing tool "${clash.id}" (${clash.__file}) — pick another --id`);
 }
-const targetClash = existing.find((t) => t.path && path.resolve(t.path) === opts.target);
+const normPath = (p) => (process.platform === "win32" ? p.toLowerCase() : p); // case-insensitive FS
+const targetClash = existing.find((t) => t.path && normPath(path.resolve(t.path)) === normPath(opts.target));
 if (targetClash) fail(`this directory is already registered as "${targetClash.id}" (${targetClash.__file})`);
 
 const { manifest, inferred, uncertain } = infer(opts.target, opts);

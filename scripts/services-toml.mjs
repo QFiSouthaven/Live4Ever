@@ -179,7 +179,7 @@ function write(target, entries) {
   const existingText = readExisting(target);
   let backup = null;
   if (existingText !== null) {
-    const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, ""); // e.g. 20261210T153000 -> 20261210153000
+    const ts = new Date().toISOString().replace(/[-:T]/g, "").replace(/\.\d+Z$/, ""); // e.g. 20261210T153000Z -> 20261210153000
     backup = `${target}.bak-${ts}`;
     fs.writeFileSync(backup, existingText, "utf8");
   }

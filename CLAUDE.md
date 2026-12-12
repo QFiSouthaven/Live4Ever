@@ -80,7 +80,7 @@ app), `toolLogPath`, `tailLog`, …)
   strictly the operator's job. Read-only probing (`GET /v1/models`) is fine; if a
   needed model isn't loaded, report it and stop.
 - Port map: 3000 shunt, 3210 appbuilder (frozen), 4805 bridge, 8765/8766/8767 APL,
-  8770 qfinstall-suite.
+  4820 memory-hub.
 - Each tool has its own CLAUDE.md/AGENTS.md with project-specific rules — read
   them before editing inside a tool's directory. Notably: Aether Shunt's PRIME
   DIRECTIVE (agents act on the world, never on project source) and the frozen

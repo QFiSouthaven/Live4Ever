@@ -36,7 +36,9 @@ if (health.status !== 200) {
 
 // 2. run the synthesis agent
 const startedAt = Date.now();
-const run = spawnSync(process.execPath, [path.join(CANON, "src", "synthesis", "agent.js")], {
+// pass the analysis root explicitly — agent.js defaults to <cwd>/src, but
+// relying on the cwd default silently couples us to its internal fallback
+const run = spawnSync(process.execPath, [path.join(CANON, "src", "synthesis", "agent.js"), path.join(target, "src")], {
   cwd: target, encoding: "utf8", timeout: 120000,
 });
 const out = (run.stdout || "") + (run.stderr || "");

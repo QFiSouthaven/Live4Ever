@@ -16,7 +16,7 @@
   "health": "http://127.0.0.1:4820/health",
   "requires": {},
   "docs": ["p1Oldcomp/README.md", "memory.json"],
-  "status": "reference",
+  "status": "runnable",
   "tags": ["memory", "agents", "files"],
-  "notes": "CANONICAL tree is E:\\P0\\p1Oldcomp — the copy at E:\\p1Oldcomp is stale (broken agent.js). manager.js has a hub-path off-by-one bug (sync silently no-ops). HTTP API lives in E:\\P0\\memory-api.js (belt start memory-hub); direct JSON-file access also works. p2/p3 are empty stubs."
+  "notes": "CANONICAL tree is E:\\P0\\p1Oldcomp — the copy at E:\\p1Oldcomp is stale (broken agent.js). HTTP API lives in E:\\P0\\memory-api.js (belt start memory-hub); direct JSON-file access also works. p2/p3 are empty stubs."
 }

@@ -1,7 +1,8 @@
 /**
- * belt self-test — node --test test/
+ * belt self-test — run with: node --test test/belt.test.mjs
+ * (the bare `node --test test/` dir arg fails on this setup — use the file path)
  * Covers: manifest integrity, idea store round-trip, MCP server handshake,
- * services-toml generator, memory log. Zero dependencies.
+ * services-toml generator, memory log, hardening regressions. Zero dependencies.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -26,8 +27,13 @@ test("every manifest parses and has required fields", () => {
 });
 
 test("manifest paths exist on disk", () => {
-  for (const t of lib.loadTools())
+  // E: may be absent on other machines (memory-hub degrades gracefully —
+  // CLAUDE.md etiquette #6), so skip paths on drives that aren't mounted
+  const drivePresent = (p) => /^[A-Za-z]:/.test(p) ? fs.existsSync(p.slice(0, 3)) : true;
+  for (const t of lib.loadTools()) {
+    if (!drivePresent(t.path)) continue;
     assert.ok(fs.existsSync(t.path), `${t.id}: path missing ${t.path}`);
+  }
 });
 
 test("run.port is numeric when present", () => {

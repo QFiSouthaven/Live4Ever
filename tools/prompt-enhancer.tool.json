@@ -32,7 +32,7 @@
     "ui",
     "rest"
   ],
-  "notes": "Needs LM Studio on :1234. Frozen pipeline invariants in CLAUDE.md: Pass1->2 strictly serial; Pass4 before Magnitude/SoT; idle_timeout=120 on streams. ~369 tests: pytest.",
+  "notes": "Needs LM Studio on :1234. Frozen pipeline invariants in CLAUDE.md: Pass1->2 strictly serial; Pass4 before Magnitude/SoT; idle_timeout=120 on streams. ~418 tests: pytest.",
   "test": {
     "cmd": ".venv\\Scripts\\pytest.exe -q"
   }
