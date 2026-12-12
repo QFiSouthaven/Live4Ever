@@ -11,7 +11,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as lib from "../lib.mjs";
 
 const HUB = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -29,7 +29,7 @@ test("every manifest parses and has required fields", () => {
 test("manifest paths exist on disk", () => {
   // E: may be absent on other machines (memory-hub degrades gracefully —
   // CLAUDE.md etiquette #6), so skip paths on drives that aren't mounted
-  const drivePresent = (p) => /^[A-Za-z]:/.test(p) ? fs.existsSync(p.slice(0, 3)) : true;
+  const drivePresent = (p) => /^[A-Za-z]:[\\/]/.test(p) ? fs.existsSync(p.slice(0, 3)) : true;
   for (const t of lib.loadTools()) {
     if (!drivePresent(t.path)) continue;
     assert.ok(fs.existsSync(t.path), `${t.id}: path missing ${t.path}`);
@@ -94,7 +94,14 @@ test("buildIdea dry-run composes prompt without calling builder", async () => {
 
 test("doWish dry-run routes an app wish without touching the store", async () => {
   const before = lib.loadIdeas().ideas.length;
-  const r = await lib.doWish("build me a habit tracker web app", { useLlm: false, dryRun: true });
+  // fixture catalog (same reasoning as the sibling test below): manifest
+  // wording is content the belt edits freely; this tests routing behavior
+  const tools = [
+    { id: "round-robin", name: "Round Robin", summary: "two-LLM dialogue", capabilities: ["two-model chat"] },
+    { id: "aether-shunt", name: "Aether Shunt", summary: "Chat UI, local-first SPA", capabilities: ["weaving"] },
+    { id: "drive-app-builder", name: "App Builder", summary: "app factory: spec -> build -> repair -> export", capabilities: ["codegen", "build apps"] },
+  ];
+  const r = await lib.doWish("build me a habit tracker web app", { useLlm: false, dryRun: true, tools });
   assert.equal(r.routed.tool, "drive-app-builder", "lexical router should pick the builder for an app wish");
   assert.equal(r.action, "idea-build");
   assert.equal(lib.loadIdeas().ideas.length, before, "dry-run must not create ideas");
@@ -137,7 +144,8 @@ test("memory log appends and tails", () => {
   try {
     const tail = lib.memoryTail(5);
     assert.ok(tail.some((e) => e.text === "__selftest__ memory entry"));
-    assert.ok(lib.memoryTail(1000).length === before + 1);
+    // >= not ===: a concurrent belt process (dashboard/loop) may append too
+    assert.ok(lib.memoryTail(1000).length >= before + 1);
   } finally {
     // leave the store as we found it (local log + P0 mirror)
     const lines = fs.readFileSync(lib.MEMORY_FILE, "utf8").split(/\r?\n/).filter((l) => l && !l.includes("__selftest__"));
@@ -342,19 +350,30 @@ test("saveOutput blocks traversal and reserved names, allows nested dirs (cleane
   } finally { fs.rmSync(path.join(lib.OUTPUTS_DIR, "__selftest__"), { recursive: true, force: true }); }
 });
 
-test("addIdea suffixes ids on same-millisecond collision (cleaned up)", () => {
-  const snapshot = JSON.stringify(lib.loadIdeas());
-  const realNow = Date.now;
-  try {
+test("addIdea suffixes ids on same-millisecond collision (isolated store)", () => {
+  // Date.now is stubbed in a CHILD process — stubbing it in-process would
+  // corrupt every concurrent timer/timeout in the test runner
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
+  const storeDir = path.join(dir, "store");
+  fs.mkdirSync(storeDir);
+  fs.writeFileSync(path.join(storeDir, "ideas.json"), JSON.stringify({ ideas: [] }));
+  const script = `
+    import { addIdea } from ${JSON.stringify(pathToFileURL(path.join(HUB, "lib.mjs")).href)};
     const FIXED = 1234567890000;
     Date.now = () => FIXED;
-    const base = "idea-" + FIXED.toString(36);
-    assert.equal(lib.addIdea({ title: "__selftest__ a" }).id, base);
-    assert.equal(lib.addIdea({ title: "__selftest__ b" }).id, base + "-2");
-    assert.equal(lib.addIdea({ title: "__selftest__ c" }).id, base + "-3");
+    console.log(JSON.stringify([
+      addIdea({ title: "a" }).id, addIdea({ title: "b" }).id, addIdea({ title: "c" }).id,
+    ]));
+  `;
+  try {
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: storeDir }, timeout: 30000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const base = "idea-" + (1234567890000).toString(36);
+    assert.deepEqual(JSON.parse(r.stdout.trim()), [base, base + "-2", base + "-3"]);
   } finally {
-    Date.now = realNow;
-    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -514,7 +533,141 @@ test("MCP framing: non-object/array lines error; id-carrying notification errors
   assert.ok(!msgs.some((m) => m.result?.content), "tools/call notification must not execute-and-respond");
 });
 
-// ---- helpers ----
+test("serve /api/idea-build guards + route/method ordering (isolated store)", async () => {
+  // serve runs against a temp store via L4E_STORE_DIR — no snapshot/restore
+  // of the real ideas.json, so a live dashboard can't race us either way
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
+  const storeDir = path.join(dir, "store");
+  fs.mkdirSync(storeDir);
+  const seed = (id, status, build) => ({ id, title: `__selftest__ ${id}`, status, linkedActions: [], ...(build ? { build } : {}) });
+  fs.writeFileSync(path.join(storeDir, "ideas.json"), JSON.stringify({ ideas: [
+    seed("t-built", "built"),
+    seed("t-gen", "building", { startedAt: lib.nowIso(), phase: "generating" }),
+    seed("t-exec", "building", { startedAt: lib.nowIso(), phase: "executing" }),
+  ] }));
+  const probe = http.createServer();
+  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const serve = spawn(process.execPath, [path.join(HUB, "serve.mjs")], {
+    env: { ...process.env, PORT: String(port), L4E_STORE_DIR: storeDir }, stdio: "ignore",
+  });
+  try {
+    for (let i = 0; i < 50 && !(await lib.portOpen(port)); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(await lib.portOpen(port), "serve did not come up on the reserved port");
+    const base = `http://127.0.0.1:${port}`;
+    const post = (p, body) => lib.httpRequest("POST", base + p, body);
+    let r = await post("/api/idea-build", { id: "t-built" });
+    assert.equal(r.status, 400, r.text);
+    assert.match(r.text, /already built/);
+    r = await post("/api/idea-build", { id: "t-gen" });
+    assert.equal(r.status, 409, r.text);
+    assert.match(r.text, /in flight \(generating\)/);
+    r = await post("/api/idea-build", { id: "t-exec" });
+    assert.equal(r.status, 409, r.text);
+    assert.match(r.text, /in flight \(executing\)/);
+    const seeded = JSON.parse(fs.readFileSync(path.join(storeDir, "ideas.json"), "utf8"));
+    assert.equal(seeded.ideas.length, 3, "guards must return before any build starts");
+    r = await post("/api/idea-build", { id: "t-gen", dryRun: true });
+    assert.equal(r.status, 200, `dryRun must bypass the live guard: ${r.text}`);
+    assert.equal(r.json.started, true);
+    r = await post("/api/idea-status", { id: "t-gen", status: "banana" });
+    assert.equal(r.status, 400);
+    assert.match(r.text, /status must be one of/);
+    r = await lib.httpRequest("GET", base + "/api/typo");
+    assert.equal(r.status, 404, "unknown route is 404 even on GET");
+    r = await lib.httpRequest("GET", base + "/api/start");
+    assert.equal(r.status, 405, "known POST route on GET is 405");
+  } finally {
+    serve.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildIdea default path retires the marker when the builder cannot start (isolated stores)", () => {
+  // first test on the L4E_TOOLS_DIR/L4E_STORE_DIR seams: a fixture registry
+  // with a builder on a closed port and no run cmd — ensureUp fails cleanly,
+  // nothing spawns, and the real store is never touched
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
+  const toolsDir = path.join(dir, "tools");
+  const storeDir = path.join(dir, "store");
+  fs.mkdirSync(toolsDir);
+  fs.mkdirSync(storeDir);
+  fs.writeFileSync(path.join(toolsDir, "drive-app-builder.tool.json"), JSON.stringify({
+    id: "drive-app-builder", name: "Fake Builder", path: HUB, kind: "service",
+    summary: "selftest only", run: { port: 1 }, // closed port, no run.cmd
+  }));
+  fs.writeFileSync(path.join(storeDir, "ideas.json"), JSON.stringify({
+    ideas: [{ id: "t1", title: "__selftest__ isolated", status: "new", linkedActions: [], createdAt: lib.nowIso() }],
+  }));
+  const script = `
+    import { buildIdea, loadIdeas } from ${JSON.stringify(pathToFileURL(path.join(HUB, "lib.mjs")).href)};
+    const r = await buildIdea("t1");
+    const idea = loadIdeas().ideas.find((i) => i.id === "t1");
+    console.log(JSON.stringify({ ok: r.ok, message: r.message, status: idea.status, build: idea.build }));
+  `;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8", env: { ...process.env, L4E_TOOLS_DIR: toolsDir, L4E_STORE_DIR: storeDir }, timeout: 60000,
+  });
+  try {
+    assert.equal(r.status, 0, `child failed: ${r.stderr}`);
+    const out = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+    assert.equal(out.ok, false);
+    assert.match(out.message, /builder could not start/);
+    assert.equal(out.build.phase, "failed", "failBuild must retire the live marker");
+    assert.ok(out.build.startedAt, "generating marker must have existed before ensureUp (merged, not replaced)");
+    assert.equal(out.status, "new", "failed build stays retryable");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("services-toml --check flags unparsable [services] lines (exit 1)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
+  const out = path.join(dir, "services.toml");
+  try {
+    await runNode([path.join(HUB, "scripts", "services-toml.mjs"), "--write", "--out", out]);
+    assert.ok(fs.existsSync(out), "--write --out must create the file");
+    let chk = await runNode([path.join(HUB, "scripts", "services-toml.mjs"), "--check", "--out", out]);
+    assert.match(chk, /IN SYNC/);
+    // must land INSIDE the [services] section — lines after [models] belong
+    // to the preserved models block and are not parsed
+    const text = fs.readFileSync(out, "utf8");
+    fs.writeFileSync(out, text.replace("[services]\n", "[services]\nbroken line here\n"), "utf8");
+    chk = await runNode([path.join(HUB, "scripts", "services-toml.mjs"), "--check", "--out", out]);
+    assert.match(chk, /unparsable/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt call --save sanitizes Windows-invalid chars in the output name (cleaned up)", async () => {
+  const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-save.tool.json");
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ saved: true })); });
+  });
+  const rawName = 'bad<>:"|?*name';
+  const cleanName = rawName.replace(/[<>:"|?*\\/]/g, "-");
+  const dest = path.join(lib.OUTPUTS_DIR, cleanName);
+  try {
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      id: "__selftest__-save", name: "Selftest Save", path: HUB, kind: "service",
+      summary: "selftest only", run: { port: server.address().port },
+    }));
+    // async spawn, NOT spawnSync: the echo server lives in this process and
+    // a synchronous spawn would block the event loop that answers it
+    const out = await runNode([path.join(HUB, "belt.mjs"), "call", "__selftest__-save", "GET", "/x", "--save", rawName]);
+    assert.match(out, new RegExp(`saved -> .*${cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.ok(fs.existsSync(dest), "sanitized file must exist in store/outputs");
+    assert.match(fs.readFileSync(dest, "utf8"), /"saved": true/);
+  } finally {
+    await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
+    fs.rmSync(manifestPath, { force: true });
+    fs.rmSync(dest, { force: true });
+  }
+});
 
 function mcpRawSession(lines, expectIds) {
   return new Promise((resolve, reject) => {
@@ -533,7 +686,7 @@ function mcpRawSession(lines, expectIds) {
       if (expectIds.every((id) => responses.some((r) => r.id === id))) {
         clearTimeout(done);
         child.stdin.end();
-        child.on("close", () => resolve(responses));
+        child.on("close", () => { clearTimeout(done); resolve(responses); });
       }
     });
     child.stderr.on("data", (c) => process.stderr.write(c));
@@ -554,13 +707,13 @@ function mcpSession(messages) {
       while ((idx = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, idx).trim();
         buf = buf.slice(idx + 1);
-        if (line) responses.push(JSON.parse(line));
+        if (line) { try { responses.push(JSON.parse(line)); } catch { /* ignore non-JSON noise */ } }
       }
       const need = messages.filter((m) => m.id != null).map((m) => m.id);
       if (need.every((id) => responses.some((r) => r.id === id))) {
         clearTimeout(done);
         child.stdin.end();
-        child.on("close", () => resolve(responses));
+        child.on("close", () => { clearTimeout(done); resolve(responses); });
       }
     });
     child.stderr.on("data", (c) => process.stderr.write(c));
@@ -573,8 +726,10 @@ function runNode(args) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
+    let err = "";
     child.stdout.on("data", (c) => (out += c));
+    child.stderr.on("data", (c) => (err += c));
     child.on("error", reject);
-    child.on("close", (code) => (code === 0 || code === 1 ? resolve(out) : reject(new Error(`exit ${code}: ${out}`))));
+    child.on("close", (code) => (code === 0 || code === 1 ? resolve(out) : reject(new Error(`exit ${code}: ${out}\n${err}`))));
   });
 }

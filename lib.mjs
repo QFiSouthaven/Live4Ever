@@ -11,8 +11,11 @@ import { spawn } from "node:child_process";
 import { createConnection } from "node:net";
 
 export const HUB = path.dirname(fileURLToPath(import.meta.url));
-export const TOOLS_DIR = path.join(HUB, "tools");
-export const STORE = path.join(HUB, "store");
+// L4E_TOOLS_DIR / L4E_STORE_DIR redirect the registry + stores — hermetic
+// tests run in child processes with these pointed at temp dirs so they never
+// touch the real store/ or tools/. Read at import time; set before import.
+export const TOOLS_DIR = process.env.L4E_TOOLS_DIR ? path.resolve(process.env.L4E_TOOLS_DIR) : path.join(HUB, "tools");
+export const STORE = process.env.L4E_STORE_DIR ? path.resolve(process.env.L4E_STORE_DIR) : path.join(HUB, "store");
 export const RUNTIME_FILE = path.join(STORE, "runtime.json");
 export const IDEAS_FILE = path.join(STORE, "ideas.json");
 export const MEMORY_FILE = path.join(STORE, "memory.jsonl");
