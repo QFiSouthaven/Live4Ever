@@ -19,6 +19,25 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as lib from "../lib.mjs";
 
 const HUB = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const LIB_URL = pathToFileURL(path.join(HUB, "lib.mjs")).href;
+
+// Run a lib script in a child process against an isolated store dir
+// (L4E_STORE_DIR seam) — the real store/ is never touched, so these tests
+// can't collide with a live idea-build. seed(dir) may pre-populate files;
+// the script must print its result as JSON on the last stdout line.
+function inStore(label, seed, script) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `l4e-${label}-`));
+  try {
+    if (seed) seed(dir);
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script(dir)], {
+      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir }, timeout: 30000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim().split("\n").pop());
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 test("every manifest parses and has required fields", () => {
   const tools = lib.loadTools();
@@ -33,7 +52,9 @@ test("every manifest parses and has required fields", () => {
 test("manifest paths exist on disk", () => {
   // sibling repos and E: may be absent on other machines (CLAUDE.md etiquette
   // #6) — skip a path when its two-segment root (drive, or UNC host\share) is
-  // missing entirely; a present root with a missing path is still a hard fail
+  // missing entirely; a present root with a missing path is still a hard fail.
+  // Caveat: for a single-directory root like E:\P0 the root IS the path, so a
+  // missing P0 on a mounted E: also skips — accepted E:-degradation trade-off
   const rootOf = (p) => {
     if (/^[A-Za-z]:[\\/]/.test(p)) return p.split(/[\\/]/).slice(0, 2).join("\\");
     if (p.startsWith("\\\\")) return "\\\\" + p.split(/[\\/]/).filter(Boolean).slice(0, 2).join("\\");
@@ -51,56 +72,48 @@ test("run.port is numeric when present", () => {
     if (t.run?.port != null) assert.equal(typeof t.run.port, "number", `${t.id}: port must be number`);
 });
 
-test("idea store round-trip (cleaned up)", () => {
-  const snapshot = JSON.stringify(lib.loadIdeas());
-  try {
+test("idea store round-trip (isolated store)", () => {
+  const out = inStore("rt", null, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
     const idea = lib.addIdea({ title: "__selftest__", complexity: "low", mvp: "x", eta: "1m" });
-    assert.ok(idea.id.startsWith("idea-"));
     lib.linkIdea(idea.id, "selftest-tool", "noop");
     lib.setIdeaStatus(idea.id, "dropped");
     const found = lib.loadIdeas().ideas.find((i) => i.id === idea.id);
-    assert.equal(found.status, "dropped");
-    assert.equal(found.linkedActions[0].tool, "selftest-tool");
-  } finally {
-    // snapshot/restore even on assertion failure — no __selftest__ residue
-    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
-  }
+    console.log(JSON.stringify({ id: idea.id, status: found.status, tool: found.linkedActions[0].tool }));
+  `);
+  assert.ok(out.id.startsWith("idea-"));
+  assert.equal(out.status, "dropped");
+  assert.equal(out.tool, "selftest-tool");
 });
 
-test("ideaNext picks lowest-complexity new idea", () => {
-  const store = lib.loadIdeas();
-  const snapshot = JSON.stringify(store);
-  try {
-    lib.writeJson(lib.IDEAS_FILE, { ideas: [
-      { id: "a", title: "hard", status: "new", complexity: "high", linkedActions: [] },
-      { id: "b", title: "easy", status: "new", complexity: "low", linkedActions: [] },
-      { id: "c", title: "done", status: "built", complexity: "low", linkedActions: [] },
-    ] });
-    const next = lib.ideaNext();
-    assert.equal(next?.id, "b", "should pick the low-complexity NEW idea");
-  } finally {
-    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
-  }
+test("ideaNext picks lowest-complexity new idea (isolated store)", () => {
+  const out = inStore("next", (dir) => fs.writeFileSync(path.join(dir, "ideas.json"), JSON.stringify({ ideas: [
+    { id: "a", title: "hard", status: "new", complexity: "high", linkedActions: [] },
+    { id: "b", title: "easy", status: "new", complexity: "low", linkedActions: [] },
+    { id: "c", title: "done", status: "built", complexity: "low", linkedActions: [] },
+  ] })), () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    console.log(JSON.stringify({ next: lib.ideaNext()?.id ?? null }));
+  `);
+  assert.equal(out.next, "b", "should pick the low-complexity NEW idea");
 });
 
-test("buildIdea dry-run composes prompt without calling builder", async () => {
-  const store = lib.loadIdeas();
-  const snapshot = JSON.stringify(store);
-  try {
+test("buildIdea dry-run composes prompt without calling builder (isolated store)", () => {
+  const out = inStore("dry", null, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
     const idea = lib.addIdea({ title: "__selftest__ build target", mvp: "smallest slice", eta: "5m" });
     const r = await lib.buildIdea(idea.id, { dryRun: true });
-    assert.ok(r.ok && r.dryRun, "dry run should succeed");
-    assert.match(r.prompt, /__selftest__ build target/);
-    assert.match(r.prompt, /MVP scope: smallest slice/);
-    assert.match(r.target, /\/api\/request$/);
-    assert.equal(r.verify, true, "dry-run should report verify-on-by-default");
-    // untouched: still "new", no build record
     const after = lib.loadIdeas().ideas.find((i) => i.id === idea.id);
-    assert.equal(after.status, "new");
-    assert.equal(after.build, undefined);
-  } finally {
-    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
-  }
+    console.log(JSON.stringify({ ok: r.ok, dryRun: r.dryRun, prompt: r.prompt, target: r.target, verify: r.verify, status: after.status, build: after.build ?? null }));
+  `);
+  assert.ok(out.ok && out.dryRun, "dry run should succeed");
+  assert.match(out.prompt, /__selftest__ build target/);
+  assert.match(out.prompt, /MVP scope: smallest slice/);
+  assert.match(out.target, /\/api\/request$/);
+  assert.equal(out.verify, true, "dry-run should report verify-on-by-default");
+  // untouched: still "new", no build record
+  assert.equal(out.status, "new");
+  assert.equal(out.build, null);
 });
 
 test("doWish dry-run routes an app wish without touching the store", async () => {
@@ -392,20 +405,19 @@ test("addIdea suffixes ids on same-millisecond collision (isolated store)", () =
   }
 });
 
-test("setIdeaStatus to new/noted retires a stale live build marker (cleaned up)", () => {
+test("setIdeaStatus to new/noted retires a stale live build marker (isolated store)", () => {
   // documented crash-recovery path: without this the dashboard 409s rebuilds
   // for the full 45-min marker window even though nothing is running
-  const snapshot = JSON.stringify(lib.loadIdeas());
-  try {
+  const out = inStore("marker", null, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
     const idea = lib.addIdea({ title: "__selftest__ marker" });
     lib.writeJson(lib.IDEAS_FILE, { ideas: lib.loadIdeas().ideas.map((i) => i.id === idea.id
       ? { ...i, status: "building", build: { startedAt: lib.nowIso(), phase: "generating" } } : i) });
     const r = lib.setIdeaStatus(idea.id, "new");
-    assert.equal(r.status, "new");
-    assert.equal(r.build?.phase, undefined, "manual reset must clear the live phase");
-  } finally {
-    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
-  }
+    console.log(JSON.stringify({ status: r.status, phase: r.build?.phase ?? null }));
+  `);
+  assert.equal(out.status, "new");
+  assert.equal(out.phase, null, "manual reset must clear the live phase");
 });
 
 test("startTool/stopTool pid-identity guard: live-but-recycled pids are never trusted or killed", async () => {
@@ -413,7 +425,10 @@ test("startTool/stopTool pid-identity guard: live-but-recycled pids are never tr
   // its pid — the CIM command-line probe must gate both the double-spawn guard
   // and the taskkill in stopTool. Uses real child procs; costs a few CIM probes.
   const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-spawn.tool.json");
-  const rtSnapshot = fs.readFileSync(lib.RUNTIME_FILE, "utf8");
+  // runtime.json is gitignored — may not exist on a fresh clone; restore must
+  // delete rather than write an "undefined" file in that case
+  const rtExisted = fs.existsSync(lib.RUNTIME_FILE);
+  const rtSnapshot = rtExisted ? fs.readFileSync(lib.RUNTIME_FILE, "utf8") : null;
   const seed = (rec) => { const rt = lib.runtime(); rt.running = rt.running || {}; rt.running["__selftest__-spawn"] = { startedAt: lib.nowIso(), cwd: HUB, logPath: "x", ...rec }; lib.saveRuntime(rt); };
   const sleeper = spawn("node", ["-e", "setTimeout(()=>{},60000)"], { stdio: "ignore", windowsHide: true });
   const waitDead = async (pid, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end && lib.pidAlive(pid)) await new Promise((r) => setTimeout(r, 200)); return !lib.pidAlive(pid); };
@@ -459,7 +474,8 @@ test("startTool/stopTool pid-identity guard: live-but-recycled pids are never tr
     if (spawnedPid && lib.pidAlive(spawnedPid)) { try { process.kill(spawnedPid); } catch { } }
     if (lib.pidAlive(sleeper.pid)) { try { process.kill(sleeper.pid); } catch { } }
     fs.rmSync(manifestPath, { force: true });
-    fs.writeFileSync(lib.RUNTIME_FILE, rtSnapshot);
+    if (rtSnapshot === null) fs.rmSync(lib.RUNTIME_FILE, { force: true });
+    else fs.writeFileSync(lib.RUNTIME_FILE, rtSnapshot);
   }
 });
 
@@ -543,22 +559,23 @@ test("buildIdea linkedActions: live marker, merge-only writes, retired on finish
   }
 });
 
-test("belt idea build refuses while a live build marker is fresh (cleaned up)", () => {
-  const snapshot = JSON.stringify(lib.loadIdeas());
-  const rtSnapshot = fs.readFileSync(lib.RUNTIME_FILE, "utf8");
+test("belt idea build refuses while a live build marker is fresh (isolated store)", () => {
+  // isolated store also removes the old fragility: no snapshot of the real
+  // runtime.json (which may not exist on a fresh clone) and no risk of the
+  // regression path touching real state — the child can only touch the temp dir
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-guard-"));
   try {
-    const idea = lib.addIdea({ title: "__selftest__ guard" });
-    lib.writeJson(lib.IDEAS_FILE, { ideas: lib.loadIdeas().ideas.map((i) => i.id === idea.id
-      ? { ...i, build: { startedAt: lib.nowIso(), phase: "generating" } } : i) });
-    // timeout: if the guard regresses the child would start a REAL builder —
-    // cap it and restore runtime.json in case it got that far
-    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "build", idea.id], { encoding: "utf8", timeout: 30000 });
+    fs.writeFileSync(path.join(dir, "ideas.json"), JSON.stringify({ ideas: [
+      { id: "g1", title: "guard", status: "building", build: { startedAt: new Date().toISOString(), phase: "generating" }, linkedActions: [] },
+    ] }));
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "build", "g1"], {
+      encoding: "utf8", timeout: 30000, env: { ...process.env, L4E_STORE_DIR: dir },
+    });
     assert.equal(r.status, 1, `expected refusal, got exit ${r.status}: ${r.stdout}`);
     assert.match(r.stderr, /already in flight/);
     assert.match(r.stderr, /belt idea status .+ new/, "must say how to recover");
   } finally {
-    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
-    fs.writeFileSync(lib.RUNTIME_FILE, rtSnapshot);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -570,8 +587,7 @@ test("belt dispatches only own commands (prototype keys print usage)", () => {
   }
 });
 
-test("belt idea import validates entries and dedupes within the file (cleaned up)", () => {
-  const snapshot = JSON.stringify(lib.loadIdeas());
+test("belt idea import validates entries and dedupes within the file (isolated store)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
   const tmp = path.join(dir, "imp.json");
   try {
@@ -582,17 +598,19 @@ test("belt idea import validates entries and dedupes within the file (cleaned up
       { id: "__selftest__-imp1", title: "in-file dupe" },
       { id: "__selftest__-imp2", title: 123 },
     ] }));
-    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "import", tmp], { encoding: "utf8" });
+    const r = spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "idea", "import", tmp], {
+      encoding: "utf8", env: { ...process.env, L4E_STORE_DIR: dir },
+    });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /imported 2 new/);
     assert.match(r.stdout, /2 skipped/);
-    const ids = lib.loadIdeas().ideas.filter((i) => String(i.id).startsWith("__selftest__-imp"));
+    const ids = lib.readJson(path.join(dir, "ideas.json"), { ideas: [] }).ideas
+      .filter((i) => String(i.id).startsWith("__selftest__-imp"));
     assert.equal(ids.length, 2, "in-file duplicate must not create a second entry");
     assert.equal(ids.find((i) => i.id === "__selftest__-imp1").title, "ok");
     assert.equal(ids.find((i) => i.id === "__selftest__-imp2").title, "");
     assert.equal(ids.find((i) => i.id === "__selftest__-imp2").status, "new");
   } finally {
-    fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

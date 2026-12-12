@@ -21,6 +21,10 @@ export const IDEAS_FILE = path.join(STORE, "ideas.json");
 export const MEMORY_FILE = path.join(STORE, "memory.jsonl");
 export const OUTPUTS_DIR = path.join(STORE, "outputs");
 export const LOGS_DIR = path.join(STORE, "logs");
+// an ambient L4E_*_DIR (operator profile, inherited env) silently redirects
+// every read/write — say so once, loudly, outside the test runner where it's expected
+if ((process.env.L4E_TOOLS_DIR || process.env.L4E_STORE_DIR) && !process.env.NODE_TEST_CONTEXT)
+  console.error(`warn: L4E_*_DIR seam active — tools=${TOOLS_DIR} store=${STORE} (hub defaults NOT used)`);
 export const LMSTUDIO_BASE = "http://127.0.0.1:1234";
 export const OLLAMA_BASE = "http://127.0.0.1:11434";
 
@@ -215,7 +219,9 @@ export async function startTool(id) {
   // concurrent-start window: a caller that recorded between our guard and this
   // save wins, and we reap our own duplicate instead of orphaning their pid
   const rival = rt.running?.[t.id];
-  if (rival?.pid && rival.pid !== child.pid && pidAlive(rival.pid)) {
+  // identity-gated: a rival record whose pid was recycled must not make us
+  // reap our own healthy spawn and report a bogus "already running"
+  if (rival?.pid && rival.pid !== child.pid && pidAlive(rival.pid) && pidMatchesRecord(rival)) {
     try {
       if (process.platform === "win32") spawn(`taskkill /PID ${child.pid} /T /F`, { shell: true, stdio: "ignore" });
       else process.kill(-child.pid, "SIGTERM");
@@ -319,7 +325,9 @@ export function backupHub() {
   fs.mkdirSync(dest, { recursive: true });
   const copied = [];
   for (const item of ["tools", "store", "docs", "scripts", "mcp", "test", "belt.mjs", "lib.mjs", "serve.mjs", "CLAUDE.md", "README.md"]) {
-    const src = path.join(HUB, item);
+    // with the L4E_*_DIR seam active the backup must capture the ACTIVE
+    // registry/store, not the untouched defaults under HUB
+    const src = item === "tools" ? TOOLS_DIR : item === "store" ? STORE : path.join(HUB, item);
     if (!fs.existsSync(src)) continue;
     // store: back up the data files only (skip logs/ noise and outputs/ bulk)
     if (item === "store") {
@@ -729,7 +737,7 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
     // remember() is best-effort: an EPERM on the memory append must not make
     // the outer catch misclassify a fully executed build as a crash
     try { remember(`${id} "${idea.title}" → linkedActions ${results.filter((r) => r.ok).length}/${results.length} ok — idea ${idea.status}`,
-      "belt", { kind: "build-outcome" }); } catch { /* outcome already stored */ }
+      "belt", { kind: "build-outcome" }); } catch (e) { console.error(`warn: build outcome stored on the idea but memory append failed: ${e.message}`); }
     return { ok: allOk, message: `${id} → ${results.length} linked action(s): ${allOk ? (allExecuted ? "all executed" : "ok, manual actions pending") : "some failed"} — idea status: ${idea.status}`, results };
     } catch (e) {
       // a throw after the marker (store rename EPERM, remember() failure…) must
@@ -813,7 +821,7 @@ export async function buildIdea(id, { dryRun = false, verify = true, onLog = () 
   saveIdea();
   // best-effort: a memory-append failure must not fail an already-stored build
   try { remember(`${id} "${idea.title}" → ${idea.status} via drive-app-builder${resp?.appName ? ` (${resp.appName})` : ""}${verification ? `, verify ${verification.status}` : ", verify skipped"}`,
-    "belt", { tool: "drive-app-builder", kind: "build-outcome" }); } catch { /* outcome already stored */ }
+    "belt", { tool: "drive-app-builder", kind: "build-outcome" }); } catch (e) { console.error(`warn: build outcome stored on the idea but memory append failed: ${e.message}`); }
   const vNote = verification
     ? `, verify: ${verification.status}${verification.ok ? "" : ` (${String(verification.error || verification.message || "see idea.build.verification.logTail").slice(0, 160)})`}`
     : "";
