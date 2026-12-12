@@ -873,10 +873,16 @@ test("belt call --save sanitizes Windows-invalid chars in the output name (clean
     assert.match(out, new RegExp(`saved -> .*${cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
     assert.ok(fs.existsSync(dest), "sanitized file must exist in store/outputs");
     assert.match(fs.readFileSync(dest, "utf8"), /"saved": true/);
+    // --save=name (=form) must behave identically
+    const out2 = await runNode([path.join(HUB, "belt.mjs"), "call", "__selftest__-save", "GET", "/x", "--save=eq-form-name"]);
+    assert.match(out2, /saved -> .*eq-form-name/);
+    const dest2 = path.join(lib.OUTPUTS_DIR, "eq-form-name");
+    assert.ok(fs.existsSync(dest2), "--save=name must write the file");
   } finally {
     await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
     fs.rmSync(manifestPath, { force: true });
     fs.rmSync(dest, { force: true });
+    fs.rmSync(path.join(lib.OUTPUTS_DIR, "eq-form-name"), { force: true });
   }
 });
 

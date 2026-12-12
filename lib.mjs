@@ -237,21 +237,32 @@ export async function startTool(id) {
   return { ok: true, message: `launched ${id} pid ${child.pid} (${t.run.cmd})`, pid: child.pid, open: t.run.open || null, logPath };
 }
 
+/**
+ * Delete one runtime record from a FRESH read of the file. stopTool holds its
+ * snapshot across a taskkill that can take seconds — saving that stale object
+ * would clobber records another process (dashboard/MCP/CLI, other tool) added
+ * meanwhile. Re-reading narrows the lost-update window to milliseconds.
+ */
+export function dropRuntimeRecord(id) {
+  const rt = runtime();
+  if (!rt.running?.[id]) return;
+  delete rt.running[id];
+  saveRuntime(rt);
+}
+
 export async function stopTool(id) {
   const rt = runtime();
   const rec = rt.running?.[id];
   if (!rec) return { ok: false, message: `"${id}" not tracked as running by belt (may have been started elsewhere)` };
   if (!pidAlive(rec.pid)) {
     // already dead — the record is the only thing left to clean up
-    delete rt.running[id];
-    saveRuntime(rt);
+    dropRuntimeRecord(id);
     return { ok: true, message: `${id}: pid ${rec.pid} already gone — record cleared` };
   }
   if (!pidMatchesRecord(rec)) {
     // pid is alive but runs a different program (recycled after the tool died) —
     // taskkill here would murder an innocent process; clear the record instead
-    delete rt.running[id];
-    saveRuntime(rt);
+    dropRuntimeRecord(id);
     return { ok: false, message: `${id}: pid ${rec.pid} is alive but no longer matches the recorded command (pid recycled?) — NOT killed, record cleared` };
   }
   if (process.platform === "win32") {
@@ -262,8 +273,7 @@ export async function stopTool(id) {
     try { spawnSync("taskkill", ["/PID", String(rec.pid), "/T", "/F"], { timeout: 15000, windowsHide: true }); } catch { /* fall through to the pid check */ }
     if (pidAlive(rec.pid))
       return { ok: false, message: `taskkill could not terminate pid ${rec.pid} (still alive) — record kept; retry or kill it manually` };
-    delete rt.running[id];
-    saveRuntime(rt);
+    dropRuntimeRecord(id);
     return { ok: true, message: `stopped ${id} (pid ${rec.pid})` };
   }
   try {
@@ -271,12 +281,10 @@ export async function stopTool(id) {
   } catch (e) {
     // ESRCH etc. on an already-gone group must not strand the record forever
     if (pidAlive(rec.pid)) return { ok: false, message: `failed to stop pid ${rec.pid}: ${e.message}` };
-    delete rt.running[id];
-    saveRuntime(rt);
+    dropRuntimeRecord(id);
     return { ok: true, message: `${id}: pid ${rec.pid} already gone — record cleared` };
   }
-  delete rt.running[id];
-  saveRuntime(rt);
+  dropRuntimeRecord(id);
   return { ok: true, message: `stopped ${id} (pid ${rec.pid})` };
 }
 
