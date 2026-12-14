@@ -226,7 +226,10 @@ test("services-toml generator dry-run emits [services]", async () => {
 });
 
 test("serve.mjs and belt.mjs parse", () => {
-  for (const f of ["serve.mjs", "belt.mjs", "lib.mjs", "mcp/belt-mcp.mjs"])
+  const core = ["serve.mjs", "belt.mjs", "lib.mjs", "mcp/belt-mcp.mjs",
+    // the split core (Phase 1 refactor) — a broken lib/ module must fail here
+    ...fs.readdirSync(path.join(HUB, "lib")).filter((f) => f.endsWith(".mjs")).map((f) => `lib/${f}`)];
+  for (const f of core)
     assert.equal(0, spawnSync(process.execPath, ["--check", path.join(HUB, f)], { encoding: "utf8" }).status, `${f} failed node --check`);
 });
 
@@ -613,7 +616,9 @@ test("belt accepts --flag=value form (isolated store)", () => {
 });
 
 test("buildIdea linkedActions: live marker, merge-only writes, retired on finish (cleaned up)", async () => {
-  const snapshot = JSON.stringify(lib.loadIdeas());
+  // pretty-printed to match writeJson's format — restoring a minified snapshot
+  // would reformat the real store on every suite run (noise in git diffs)
+  const snapshot = JSON.stringify(lib.loadIdeas(), null, 2) + "\n";
   const manifestPath = path.join(lib.TOOLS_DIR, "__selftest__-la.tool.json");
   let p = null; // buildIdea promise — declared outside try so finally can drain it
   const server = http.createServer((req, res) => {
