@@ -175,13 +175,26 @@
       "mvp": null,
       "eta": null,
       "linkedActions": [],
-      "status": "new",
+      "status": "noted",
       "createdAt": "2026-12-11T05:19:11.171Z",
       "build": {
-        "startedAt": "2026-12-12T23:56:57.241Z",
-        "builder": "drive-app-builder"
+        "startedAt": "2026-12-14T19:13:14.902Z",
+        "builder": "drive-app-builder",
+        "error": "builder returned 422: {\"error\":\"Sovereign validation gate failed: model returned structurally invalid blueprint schema data.\",\"details\":[{\"code\":\"invalid_value\",\"values\":[\"high\",\"medium\",\"low\"],\"path\":[\"features\",0,\"priority\"],\"message\":\"Invalid option: expected one of \\\"high\\\"|\\\"medium\\\"|\\\"low\\\"\"},{\"code\":\"invalid_value",
+        "failedAt": "2026-12-14T19:14:14.231Z"
       },
-      "updatedAt": "2026-12-13T00:00:42.478Z"
+      "updatedAt": "2026-12-14T19:14:40.347Z"
+    },
+    {
+      "id": "idea-mxnnznwz",
+      "title": "orchestrator: MCP-fed pool of headless claude CLI workers running sub-agents on tasks (operator diagram 2026-12-14)",
+      "notes": "",
+      "complexity": "high",
+      "mvp": "spawn N claude -p workers from a belt task queue, drive one task end-to-end",
+      "eta": "2 days",
+      "linkedActions": [],
+      "status": "new",
+      "createdAt": "2026-12-14T19:27:24.371Z"
     }
   ]
 }
