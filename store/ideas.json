@@ -178,13 +178,10 @@
       "status": "new",
       "createdAt": "2026-12-11T05:19:11.171Z",
       "build": {
-        "startedAt": "2026-12-12T22:30:46.772Z",
-        "builder": "drive-app-builder",
-        "phase": "failed",
-        "error": "builder returned 500: {\"error\":\"Local LLM timed out after 270s. Reasoning models (e.g. Nemotron) can burn thousands of hidden thinking tokens before answering — switch to a faster instruct model for extraction tasks, or raise LOCAL_LLM_TIMEOUT_MS in Settings/.env.\"}",
-        "failedAt": "2026-12-12T22:40:00.729Z"
+        "startedAt": "2026-12-12T23:56:57.241Z",
+        "builder": "drive-app-builder"
       },
-      "updatedAt": "2026-12-12T22:40:00.729Z"
+      "updatedAt": "2026-12-13T00:00:42.478Z"
     }
   ]
 }
