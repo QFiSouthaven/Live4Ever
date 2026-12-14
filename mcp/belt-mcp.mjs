@@ -24,7 +24,7 @@ const TOOLS = [
   { name: "belt_list", description: "List every tool in the Live4Ever belt with live running status.", inputSchema: { type: "object", properties: {} } },
   { name: "belt_info", description: "Full manifest for one tool: paths, capabilities, run command, docs, ports.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
   { name: "belt_start", description: "Launch a tool (detached). Returns pid and any URL to open.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-  { name: "belt_stop", description: "Stop a tool that was started via belt_start.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "belt_stop", description: "Stop a tool that was started via belt_start. Refuses when the pid's command line can't be verified (possible pid recycle) unless force:true vouches for it.", inputSchema: { type: "object", properties: { id: { type: "string" }, force: { type: "boolean" } }, required: ["id"] } },
   { name: "belt_status", description: "Health-check all LLM backends (LM Studio, Ollama) and all belt tools.", inputSchema: { type: "object", properties: {} } },
   { name: "belt_doctor", description: "Static checks per tool: paths exist, deps installed, ports free.", inputSchema: { type: "object", properties: {} } },
   { name: "idea_add", description: "Capture a creative idea with optional complexity/mvp/eta fields.", inputSchema: { type: "object", properties: { title: { type: "string" }, notes: { type: "string" }, complexity: { type: "string", enum: ["low", "med", "high"] }, mvp: { type: "string" }, eta: { type: "string" } }, required: ["title"] } },
@@ -57,7 +57,7 @@ const handlers = {
   belt_list: async () => await lib.listToolsStatus(),
   belt_info: async ({ id }) => lib.findTool(need(id, "id")) ?? { error: `no tool "${id}"` },
   belt_start: async ({ id }) => await lib.startTool(need(id, "id")),
-  belt_stop: async ({ id }) => await lib.stopTool(need(id, "id")),
+  belt_stop: async ({ id, force }) => await lib.stopTool(need(id, "id"), { force: !!force }),
   belt_status: async () => await lib.statusAll(),
   belt_doctor: async () => await lib.doctorAll(),
   idea_add: async (a) => {

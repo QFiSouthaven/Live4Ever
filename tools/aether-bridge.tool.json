@@ -11,7 +11,7 @@
     "hosts autonomy + initiative engines (daemon keeps running headless)"
   ],
   "run": {
-    "cmd": "bridge\\start-bridge.bat",
+    "argv": ["cmd.exe", "/c", "bridge\\start-bridge.bat"],
     "port": 4805
   },
   "health": "http://127.0.0.1:4805",
@@ -30,6 +30,6 @@
   ],
   "notes": "This is the belt's most important integration seam: any MCP server added to bridge/mcp-servers.json becomes visible to Aether Shunt.",
   "test": {
-    "cmd": "npx vitest run bridge/initiative-core.test.js"
+    "argv": ["cmd.exe", "/c", "npx.cmd", "vitest", "run", "bridge/initiative-core.test.js"]
   }
 }

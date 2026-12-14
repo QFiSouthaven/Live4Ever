@@ -11,7 +11,7 @@
     "start-all.bat boots bridge + SPA + drive-app-builder together"
   ],
   "run": {
-    "cmd": "npm run dev",
+    "argv": ["cmd.exe", "/c", "npm.cmd", "run", "dev"],
     "port": 3000,
     "open": "http://localhost:3000"
   },
@@ -33,6 +33,6 @@
   ],
   "notes": "Gemini API_KEY in .env is blank (cloud AI dormant; local LLMs fine). 55 tests: npm run test:run. PRIME DIRECTIVE: agents act on the world, never on project source.",
   "test": {
-    "cmd": "npm run test:run"
+    "argv": ["cmd.exe", "/c", "npm.cmd", "run", "test:run"]
   }
 }

@@ -437,7 +437,7 @@ test("startTool/stopTool pid-identity guard: live-but-recycled pids are never tr
   try {
     fs.writeFileSync(manifestPath, JSON.stringify({
       id: "__selftest__-spawn", name: "Selftest Spawn", path: HUB, kind: "service",
-      summary: "selftest only", run: { cmd: 'node -e "setTimeout(()=>{},30000)"' },
+      summary: "selftest only", run: { argv: ["node", "-e", "setTimeout(()=>{},30000)"] },
     }));
     // 1. live pid whose cmdline matches the record → genuine boot, refuse to double-spawn
     seed({ pid: sleeper.pid, cmd: "setTimeout" });
@@ -746,6 +746,27 @@ test("MCP framing: non-object/array lines error; id-carrying notification errors
   assert.ok(!msgs.some((m) => m.result?.content), "tools/call notification must not execute-and-respond");
 });
 
+// raw HTTP with custom headers — lib.httpRequest hardcodes its own and cannot
+// carry x-belt-token / Host / Origin overrides, which the serve auth matrix needs
+function rawHttp(method, url, { body, headers } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const h = { ...(headers || {}) };
+    if (body != null && !("content-type" in h)) {
+      h["content-type"] = "application/json";
+      h["content-length"] = String(Buffer.byteLength(typeof body === "string" ? body : JSON.stringify(body)));
+    }
+    const req = http.request({ host: u.hostname, port: u.port, path: u.pathname, method, headers: h }, (res) => {
+      let text = "";
+      res.on("data", (c) => { text += c; });
+      res.on("end", () => { let json = null; try { json = JSON.parse(text); } catch { } resolve({ status: res.statusCode, text, json }); });
+    });
+    req.on("error", reject);
+    if (body != null) req.write(typeof body === "string" ? body : JSON.stringify(body));
+    req.end();
+  });
+}
+
 test("serve /api/idea-build guards + route/method ordering (isolated store)", async () => {
   // serve runs against a temp store via L4E_STORE_DIR — no snapshot/restore
   // of the real ideas.json, so a live dashboard can't race us either way
@@ -769,7 +790,11 @@ test("serve /api/idea-build guards + route/method ordering (isolated store)", as
     for (let i = 0; i < 50 && !(await lib.portOpen(port)); i++) await new Promise((r) => setTimeout(r, 100));
     assert.ok(await lib.portOpen(port), "serve did not come up on the reserved port");
     const base = `http://127.0.0.1:${port}`;
-    const post = (p, body) => lib.httpRequest("POST", base + p, body);
+    // S1: the API is token-gated — read the per-startup token from the seam store
+    const token = fs.readFileSync(path.join(storeDir, "dashboard.token"), "utf8").trim();
+    assert.match(token, /^[0-9a-f]{64}$/, "token must be a CSPRNG hex string");
+    const post = (p, body) => rawHttp("POST", base + p, { body, headers: { "x-belt-token": token } });
+    const get = (p) => rawHttp("GET", base + p, { headers: { "x-belt-token": token } });
     let r = await post("/api/idea-build", { id: "t-built" });
     assert.equal(r.status, 400, r.text);
     assert.match(r.text, /already built/);
@@ -787,13 +812,13 @@ test("serve /api/idea-build guards + route/method ordering (isolated store)", as
     r = await post("/api/idea-status", { id: "t-gen", status: "banana" });
     assert.equal(r.status, 400);
     assert.match(r.text, /status must be one of/);
-    r = await lib.httpRequest("GET", base + "/api/typo");
+    r = await get("/api/typo");
     assert.equal(r.status, 404, "unknown route is 404 even on GET");
-    r = await lib.httpRequest("GET", base + "/api/start");
+    r = await get("/api/start");
     assert.equal(r.status, 405, "known POST route on GET is 405");
     // CSRF guard: a cross-origin form POST cannot set application/json —
-    // httpRequest without a body sends no content-type, like a bare form
-    r = await lib.httpRequest("POST", base + "/api/remember", null);
+    // a tokened POST without a body sends no content-type, like a bare form
+    r = await rawHttp("POST", base + "/api/remember", { headers: { "x-belt-token": token } });
     assert.equal(r.status, 415, "POST without application/json must be rejected");
     r = await post("/api/idea", { title: "__selftest__ types", complexity: { a: 1 }, mvp: [1, 2] });
     assert.equal(r.status, 201, r.text);
@@ -801,6 +826,51 @@ test("serve /api/idea-build guards + route/method ordering (isolated store)", as
       .ideas.find((i) => i.title === "__selftest__ types");
     assert.ok(ideaTypes.complexity === null || typeof ideaTypes.complexity === "string", "object complexity must not persist");
     assert.ok(typeof ideaTypes.mvp === "string" || ideaTypes.mvp == null, "array mvp must be coerced or dropped");
+  } finally {
+    serve.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serve auth gate: token, Host and Origin matrix (isolated store)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "belt-selftest-"));
+  const storeDir = path.join(dir, "store");
+  fs.mkdirSync(storeDir);
+  fs.writeFileSync(path.join(storeDir, "ideas.json"), JSON.stringify({ ideas: [] }));
+  const probe = http.createServer();
+  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const serve = spawn(process.execPath, [path.join(HUB, "serve.mjs")], {
+    env: { ...process.env, PORT: String(port), L4E_STORE_DIR: storeDir }, stdio: "ignore",
+  });
+  try {
+    for (let i = 0; i < 50 && !(await lib.portOpen(port)); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(await lib.portOpen(port), "serve did not come up on the reserved port");
+    const base = `http://127.0.0.1:${port}`;
+    const token = fs.readFileSync(path.join(storeDir, "dashboard.token"), "utf8").trim();
+    // no token → 401 on GET too (the /api/state any-local-process leak is closed)
+    let r = await rawHttp("GET", base + "/api/state");
+    assert.equal(r.status, 401, "GET /api/state without token must be 401");
+    r = await rawHttp("POST", base + "/api/remember", { body: { text: "x" } });
+    assert.equal(r.status, 401, "POST without token must be 401");
+    r = await rawHttp("GET", base + "/api/state", { headers: { "x-belt-token": "deadbeef" } });
+    assert.equal(r.status, 401, "wrong token must be 401");
+    r = await rawHttp("GET", base + "/api/state", { headers: { "x-belt-token": token } });
+    assert.equal(r.status, 200, "tokened GET /api/state is 200");
+    // DNS-rebinding shape: hostile Host → 403 even with a valid token
+    r = await rawHttp("GET", base + "/api/state", { headers: { "x-belt-token": token, Host: `evil.example:${port}` } });
+    assert.equal(r.status, 403, "foreign Host must be 403 (rebinding guard)");
+    // hostile page POSTing from another origin → 403 even with a valid token
+    r = await rawHttp("POST", base + "/api/remember", { body: { text: "x" }, headers: { "x-belt-token": token, Origin: "http://evil.example" } });
+    assert.equal(r.status, 403, "foreign Origin must be 403");
+    // own-origin Host/Origin pass (allowlist built from the EFFECTIVE port)
+    r = await rawHttp("GET", base + "/api/state", { headers: { "x-belt-token": token, Host: `localhost:${port}`, Origin: `http://localhost:${port}` } });
+    assert.equal(r.status, 200, "localhost Host/Origin must pass");
+    // the page itself is not token-gated (the browser navigates to it) and embeds the token
+    r = await rawHttp("GET", base + "/");
+    assert.equal(r.status, 200);
+    assert.ok(r.text.includes(token), "page must embed the startup token");
   } finally {
     serve.kill();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1119,7 +1189,7 @@ test("ensureUp coerces string timeoutMs (isolated fixture)", () => {
     fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
     fs.writeFileSync(path.join(dir, "tools", "slowtool.tool.json"), JSON.stringify({
       id: "slowtool", name: "Slow", path: HUB, kind: "service", summary: "selftest only",
-      run: { port: 1, cmd: 'node -e "setTimeout(()=>{},4000)"' }, // closed port; sleeper self-expires (cwd=HUB so the temp dir stays deletable)
+      run: { port: 1, argv: ["node", "-e", "setTimeout(()=>{},4000)"] }, // closed port; sleeper self-expires (cwd=HUB so the temp dir stays deletable)
     }));
   }, () => `
     import * as lib from ${JSON.stringify(LIB_URL)};
@@ -1248,6 +1318,39 @@ test("belt remember/memory accept --flag=value form (isolated store)", () => {
   }
 });
 
+test("belt idea import quarantines linkedActions unless --trust (seam fixtures)", () => {
+  // S3: linkedActions are executable routes — an imported file is untrusted,
+  // so actions are stripped (loudly, with a count) unless --trust, and even
+  // --trust drops actions whose tool isn't in the registry
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-imp-"));
+  try {
+    const toolsDir = path.join(dir, "tools");
+    fs.mkdirSync(toolsDir);
+    fs.writeFileSync(path.join(toolsDir, "known.tool.json"), JSON.stringify({
+      id: "known", name: "K", path: HUB, kind: "service", summary: "s", run: { port: 1 },
+    }));
+    const env = seamEnv(dir, { L4E_TOOLS_DIR: toolsDir });
+    const belt = (...args) => spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), ...args], { encoding: "utf8", env, timeout: 60000 });
+    const mk = (file, id) => fs.writeFileSync(path.join(dir, file), JSON.stringify({
+      ideas: [{ id, title: "t", linkedActions: [{ tool: "known", action: "/a" }, { tool: "ghost", action: "/b" }] }],
+    }));
+    mk("plain.json", "i1");
+    let r = belt("idea", "import", path.join(dir, "plain.json"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /2 linkedActions stripped/, `strip count must be printed: ${r.stdout}`);
+    assert.equal(lib.readJson(path.join(dir, "ideas.json"), { ideas: [] }).ideas.find((i) => i.id === "i1").linkedActions.length, 0);
+    mk("trust.json", "i2");
+    r = belt("idea", "import", path.join(dir, "trust.json"), "--trust");
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /1 linkedActions dropped: unknown tool/, `unknown tool must be dropped: ${r.stdout}`);
+    const kept = lib.readJson(path.join(dir, "ideas.json"), { ideas: [] }).ideas.find((i) => i.id === "i2").linkedActions;
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].tool, "known");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("belt start --all / stop --all exit 1 on failures (seam fixtures, no real tools)", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-all-"));
   const toolsDir = path.join(dir, "tools");
@@ -1256,7 +1359,7 @@ test("belt start --all / stop --all exit 1 on failures (seam fixtures, no real t
     fs.mkdirSync(toolsDir);
     fs.writeFileSync(path.join(toolsDir, "ghost.tool.json"), JSON.stringify({
       id: "ghost", name: "Ghost", path: path.join(dir, "no-such-dir"), kind: "service",
-      summary: "selftest only", run: { cmd: "node -e 0" }, // fails at the cwd check, before any spawn
+      summary: "selftest only", run: { argv: ["node", "-e", "0"] }, // fails at the cwd check, before any spawn
     }));
     const env = seamEnv(dir, { L4E_TOOLS_DIR: toolsDir });
     const belt = (...args) => spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), ...args],
@@ -1818,12 +1921,13 @@ test("llmChat/ollamaChat survive garbage /v1/models payloads", async () => {
 });
 
 test("withIdeasLock: a timed-out waiter never deletes the holder's lock", () => {
-  // F5: the 5s-timeout path runs degraded-but-unlocked — it must NOT rmSync a
-  // lock it never acquired (that let a third writer in beside the real holder)
+  // F5: the timed-out path runs degraded-but-unlocked — it must NOT rmSync a
+  // lock it never acquired (that let a third writer in beside the real holder).
+  // L4E_LOCK_STALE_MS shrinks the window+budget pair to 1s for the test run.
   const out = inStore("lockhold", (dir) => {
     const lock = path.join(dir, "ideas.json.lock");
     fs.mkdirSync(lock);
-    // future mtime keeps the lock "fresh" for the waiter's whole 5s budget —
+    // future mtime keeps the lock "fresh" for the waiter's whole budget —
     // a same-age lock would be legitimately STOLEN at the end of the spin
     // (that path has its own test); here we isolate the timed-out path
     const future = new Date(Date.now() + 60000);
@@ -1838,13 +1942,13 @@ test("withIdeasLock: a timed-out waiter never deletes the holder's lock", () => 
       lockKept: fs.existsSync(path.join(process.env.L4E_STORE_DIR, "ideas.json.lock")),
       wrote: lib.loadIdeas().ideas.some((i) => i.id === idea.id),
     }));
-  `);
-  assert.ok(out.waited >= 4500, `waiter should burn its ~5s budget (waited ${out.waited}ms)`);
+  `, { L4E_LOCK_STALE_MS: "1000" });
+  assert.ok(out.waited >= 900, `waiter should burn its ~1s (seamed) budget (waited ${out.waited}ms)`);
   assert.equal(out.lockKept, true, "timed-out waiter must NOT rmSync the holder's lock");
   assert.equal(out.wrote, true, "degraded (unlocked) write still lands");
 });
 
-test("withIdeasLock: a stale lock (>5s old) is stolen fast and cleaned up", () => {
+test("withIdeasLock: a stale lock (past the seam window) is stolen fast and cleaned up", () => {
   const out = inStore("lockstale", (dir) => {
     const lock = path.join(dir, "ideas.json.lock");
     fs.mkdirSync(lock);
@@ -1856,13 +1960,13 @@ test("withIdeasLock: a stale lock (>5s old) is stolen fast and cleaned up", () =
     const t0 = Date.now();
     lib.addIdea({ title: "after-stale" });
     console.log(JSON.stringify({ ms: Date.now() - t0, gone: !fs.existsSync(path.join(process.env.L4E_STORE_DIR, "ideas.json.lock")) }));
-  `);
+  `, { L4E_LOCK_STALE_MS: "1000" });
   assert.ok(out.ms < 2000, `stale lock must be stolen fast (${out.ms}ms)`);
   assert.equal(out.gone, true, "lock cleaned up after the steal");
 });
 
 test("withRuntimeLock: a timed-out waiter never deletes the holder's lock", () => {
-  // same contract as the ideas lock: the 5s-timeout path runs
+  // same contract as the ideas lock: the timed-out path runs
   // degraded-but-unlocked and must NOT rmSync a lock it never acquired
   const out = inStore("rtlockhold", (dir) => {
     const lock = path.join(dir, "runtime.json.lock");
@@ -1879,13 +1983,13 @@ test("withRuntimeLock: a timed-out waiter never deletes the holder's lock", () =
       lockKept: fs.existsSync(path.join(process.env.L4E_STORE_DIR, "runtime.json.lock")),
       wrote: lib.runtime().running?.held?.pid === process.pid,
     }));
-  `);
-  assert.ok(out.waited >= 4500, `waiter should burn its ~5s budget (waited ${out.waited}ms)`);
+  `, { L4E_LOCK_STALE_MS: "1000" });
+  assert.ok(out.waited >= 900, `waiter should burn its ~1s (seamed) budget (waited ${out.waited}ms)`);
   assert.equal(out.lockKept, true, "timed-out waiter must NOT rmSync the holder's lock");
   assert.equal(out.wrote, true, "degraded (unlocked) write still lands");
 });
 
-test("withRuntimeLock: a stale lock (>5s old) is stolen fast and cleaned up", () => {
+test("withRuntimeLock: a stale lock (past the seam window) is stolen fast and cleaned up", () => {
   const out = inStore("rtlockstale", (dir) => {
     const lock = path.join(dir, "runtime.json.lock");
     fs.mkdirSync(lock);
@@ -1897,7 +2001,7 @@ test("withRuntimeLock: a stale lock (>5s old) is stolen fast and cleaned up", ()
     const t0 = Date.now();
     lib.withRuntimeLock(() => lib.saveRuntime({ running: {} }));
     console.log(JSON.stringify({ ms: Date.now() - t0, gone: !fs.existsSync(path.join(process.env.L4E_STORE_DIR, "runtime.json.lock")) }));
-  `);
+  `, { L4E_LOCK_STALE_MS: "1000" });
   assert.ok(out.ms < 2000, `stale lock must be stolen fast (${out.ms}ms)`);
   assert.equal(out.gone, true, "lock cleaned up after the steal");
 });

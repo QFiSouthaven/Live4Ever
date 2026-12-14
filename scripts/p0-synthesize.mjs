@@ -73,24 +73,30 @@ const hub = mem.json;
 if (!hub) { console.error(`hub /memory returned ${mem.status} or non-JSON`); process.exit(1); }
 const norm = (s) => String(s || "").toLowerCase().replace(/[\\/]+/g, "/").replace(/\/+$/, "");
 const t = norm(target);
+// S6: project keys arrive from the hub's HTTP response — untrusted data. A key
+// carrying path/URL metacharacters could steer the POSTs below at a different
+// endpoint; refuse such keys outright (and encodeURIComponent the survivor).
+const SAFE_KEY = /^[^/?#\\]{1,100}$/;
 let project = null;
 for (const [name, reg] of Object.entries(hub.projects || {})) {
+  if (!SAFE_KEY.test(name)) continue;
   const mp = norm(reg.memoryPath);
   // boundary-aware: E:\P0\p1Oldcomp must NOT match a p1Oldcomp_v2 registration
   if (mp === t || mp.startsWith(t + "/")) { project = name; break; }
 }
 if (!project) { console.error(`target ${target} is not a registered hub project`); process.exit(1); }
+const key = encodeURIComponent(project);
 
 // 5. push: agent log always; issues deduped by message
-const log = await j("POST", `/memory/${project}/log`, {
+const log = await j("POST", `/memory/${key}/log`, {
   entry: { agent: "p0-synthesize", action: "synthesis_run", verdict: result.verdict, issues: (result.issues || []).length },
 });
-const existing = (await j("GET", `/memory/${project}`)).json;
+const existing = (await j("GET", `/memory/${key}`)).json;
 const have = new Set((existing?.issues || []).map((i) => i.message));
 let pushed = 0, failed = 0;
 for (const issue of result.issues || []) {
   if (have.has(issue.message)) continue;
-  const r = await j("POST", `/memory/${project}/issues`, { issue: { type: issue.type, severity: issue.severity, message: issue.message } });
+  const r = await j("POST", `/memory/${key}/issues`, { issue: { type: issue.type, severity: issue.severity, message: issue.message } });
   if (r.status >= 200 && r.status < 300) pushed++;
   else { failed++; console.error(`issue POST failed (${r.status}): ${issue.message}`); }
 }

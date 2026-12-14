@@ -9,7 +9,7 @@
     "code generation tasks against LM Studio"
   ],
   "run": {
-    "cmd": ".venv\\Scripts\\python.exe app.py",
+    "argv": [".venv\\Scripts\\python.exe", "app.py"],
     "port": 8767,
     "open": "http://127.0.0.1:8767"
   },
@@ -29,6 +29,6 @@
   ],
   "notes": "Needs LM Studio on :1234. Tests: pytest — see the project's STATUS.md for the current count (manifest counts go stale).",
   "test": {
-    "cmd": ".venv\\Scripts\\pytest.exe -q"
+    "argv": [".venv\\Scripts\\pytest.exe", "-q"]
   }
 }

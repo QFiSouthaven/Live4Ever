@@ -12,7 +12,7 @@
     "service discovery via %LOCALAPPDATA%\\swarm\\services.toml (APL docs' %APPDATA% claim is wrong — see docs/SERVICES-TOML.md)"
   ],
   "run": {
-    "cmd": ".venv\\Scripts\\enhancer.exe ui",
+    "argv": [".venv\\Scripts\\enhancer.exe", "ui"],
     "port": 8765,
     "open": "http://127.0.0.1:8765"
   },
@@ -34,6 +34,6 @@
   ],
   "notes": "Needs LM Studio on :1234. Frozen pipeline invariants in CLAUDE.md: Pass1->2 strictly serial; Pass4 before Magnitude/SoT; idle_timeout=120 on streams. Tests: pytest — see the project's STATUS.md for the current count (manifest counts go stale).",
   "test": {
-    "cmd": ".venv\\Scripts\\pytest.exe -q"
+    "argv": [".venv\\Scripts\\pytest.exe", "-q"]
   }
 }

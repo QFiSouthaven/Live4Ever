@@ -11,7 +11,7 @@
     "shared memory ledger: App5/memory/ledger.json; jailed workspace App5/workspace/"
   ],
   "run": {
-    "cmd": "\"C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat\" --gui"
+    "argv": ["cmd.exe", "/c", "C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat", "--gui"]
   },
   "health": null,
   "requires": {},
@@ -29,6 +29,6 @@
   ],
   "notes": "Pure stdlib Python 3.10+, needs LM Studio :1234 with a model loaded (harness_config.json model is blank = auto-detect picks first loaded model via detect_model). Tidied 2026-12-10: App6 code moved from App5\\Leads\\App6 into App6\\client-finder (reference-checked, nothing imported the old path), start-harness.bat recreated as run.bat --quick wrapper, top-level README.md added. Model pin blanked 2026-12-10 (old pin qwen3.6-35b-a3b-... was no longer loaded anyway); selftest 6/6 after.",
   "test": {
-    "cmd": "\"C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat\" --selftest"
+    "argv": ["cmd.exe", "/c", "C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat", "--selftest"]
   }
 }

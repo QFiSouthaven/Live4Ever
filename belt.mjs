@@ -72,15 +72,19 @@ const commands = {
     if (r.open) console.log(`open: ${r.open}`);
     if (!r.ok) process.exitCode = 1;
   },
-  async stop([id]) {
+  async stop(args) {
+    // --force vouches for the pid when the CIM identity probe can't answer
+    // (S4: the kill path fails closed without it)
+    const force = args.includes("--force");
+    const id = args.find((a) => a !== "--force");
     if (id === "--all") {
-      const rs = await lib.stopAll();
+      const rs = await lib.stopAll({ force });
       if (!rs.length) { console.log("nothing tracked as running"); return; }
       if (rs.some((r) => !r.ok)) process.exitCode = 1; // failed stops must not exit 0
       for (const r of rs) console.log(`${r.ok ? "[ok]  " : "[!!]  " } ${r.id}: ${r.message}`);
       return;
     }
-    const r = await lib.stopTool(id);
+    const r = await lib.stopTool(id, { force });
     console.log(r.message);
     if (!r.ok) process.exitCode = 1;
   },
@@ -102,7 +106,10 @@ const commands = {
         if (!(await lib.portOpen(t.run.port))) { console.error(`${id} is running but :${t.run.port} never opened — opening anyway`); process.exitCode = 1; }
       }
     }
-    spawn(`start "" "${url}"`, { shell: true, stdio: "ignore", windowsHide: true });
+    // S2: no shell — validate the scheme, then hand the URL to explorer.exe
+    // directly (the `start` builtin needed a cmd.exe; explorer.exe doesn't)
+    if (!/^https?:\/\//i.test(url)) { console.error(`refusing to open non-http(s) url: ${url}`); process.exitCode = 1; return; }
+    spawn("explorer.exe", [url], { stdio: "ignore", windowsHide: true });
     console.log(`opened ${url}`);
   },
   backup() {
@@ -137,10 +144,12 @@ const commands = {
     let problems = 0;
     console.log(`doctor: checking ${results.length} tools\n`);
     for (const r of results) {
-      if (r.ok) { console.log(`  [ok] ${r.id}`); continue; }
+      // warnings (e.g. shell-opt-in manifests) print but never count as issues
+      if (r.ok && !(r.warnings || []).length) { console.log(`  [ok] ${r.id}`); continue; }
       problems += r.issues.length;
-      console.log(`  [!] ${r.id}`);
+      console.log(`  ${r.ok ? "[~] " : "[!] "} ${r.id}`);
       for (const i of r.issues) console.log(`      - ${i}`);
+      for (const w of r.warnings || []) console.log(`      ~ ${w}`);
     }
     console.log(`\ndoctor: ${problems} issue(s) found`);
     if (problems) process.exitCode = 1;
@@ -224,12 +233,18 @@ const commands = {
       try { incoming = JSON.parse(fs.readFileSync(args[1], "utf8")); }
       catch { console.error(`${args[1]} is not valid JSON`); process.exitCode = 1; return; }
       if (!Array.isArray(incoming.ideas)) { console.error("file has no ideas[] array"); process.exitCode = 1; return; }
+      // S3: linkedActions are executable routes (idea build POSTs to them) —
+      // an imported file is untrusted, so actions are quarantined (stripped)
+      // unless --trust, and even then each action's tool must exist in the
+      // registry. The strip count is printed — no silent round-trip loss.
+      const trust = args.includes("--trust");
+      const knownTools = trust ? new Set(lib.loadTools().map((t) => t.id)) : null;
       // RMW under the same cross-process lock addIdea uses — a concurrent
       // `belt idea add` mid-import would otherwise be silently clobbered
-      const { added, skipped } = lib.withIdeasLock(() => {
+      const { added, skipped, stripped, invalid } = lib.withIdeasLock(() => {
         const store = lib.loadIdeas();
         const have = new Set(store.ideas.map((i) => i.id));
-        let added = 0, skipped = 0;
+        let added = 0, skipped = 0, stripped = 0, invalid = 0;
         for (const i of incoming.ideas) {
           // Entries without a string id brick `belt idea list` (pad(i.id)) and
           // make linkIdea/setIdeaStatus find() the wrong idea — refuse them.
@@ -244,13 +259,27 @@ const commands = {
           if (i.status === "building") i.status = "new";
           // a non-array linkedActions crashes linkIdea (push is not a function)
           if (!Array.isArray(i.linkedActions)) i.linkedActions = [];
+          if (!trust) {
+            stripped += i.linkedActions.length;
+            i.linkedActions = [];
+          } else {
+            const kept = i.linkedActions.filter((a) => a && typeof a.tool === "string" && knownTools.has(a.tool));
+            invalid += i.linkedActions.length - kept.length;
+            i.linkedActions = kept;
+          }
           delete i.build;
           if (!have.has(i.id)) { store.ideas.push(i); added++; have.add(i.id); } // in-file dupes too
         }
         lib.writeJson(lib.IDEAS_FILE, store);
-        return { added, skipped };
+        return { added, skipped, stripped, invalid };
       });
-      console.log(`imported ${added} new idea(s) (${incoming.ideas.length - added - skipped} already present${skipped ? `, ${skipped} skipped: missing id` : ""})`);
+      const notes = [
+        `${incoming.ideas.length - added - skipped} already present`,
+        skipped ? `${skipped} skipped: missing id` : "",
+        stripped ? `${stripped} linkedActions stripped (untrusted import — re-import with --trust to keep)` : "",
+        invalid ? `${invalid} linkedActions dropped: unknown tool` : "",
+      ].filter(Boolean).join(", ");
+      console.log(`imported ${added} new idea(s) (${notes})`);
     } else if (sub === "status") {
       if (!args[2]) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
       const st = args[2];
@@ -415,16 +444,29 @@ const commands = {
     process.exitCode = r.status ?? 1;
   },
   async test([id]) {
+    // S2: test.argv (shell:false) is preferred; test.cmd survives only behind
+    // test.shell:true opt-in, same contract as run
+    const runTest = (t, cwd, { inherit }) => {
+      const stdio = inherit ? "inherit" : "pipe";
+      if (Array.isArray(t.test.argv) && t.test.argv.length) {
+        const [exe, ...rest] = lib.resolveSpawnArgv(t.test.argv, cwd);
+        return spawnSync(exe, rest, { cwd, stdio, encoding: inherit ? null : "utf8", timeout: 600000, env: { ...process.env, ...(t.test.env || {}) } });
+      }
+      if (t.test.shell === true && t.test.cmd)
+        return spawnSync(t.test.cmd, { cwd, shell: true, stdio, encoding: inherit ? null : "utf8", timeout: 600000 });
+      return null;
+    };
+    const hasTest = (t) => (Array.isArray(t.test?.argv) && t.test.argv.length) || (t.test?.shell === true && t.test?.cmd);
     if (id === "--all") {
-      const tools = lib.loadTools().filter((t) => t.test?.cmd);
+      const tools = lib.loadTools().filter(hasTest);
       console.log(`running ${tools.length} tool suites (this can take minutes)…\n`);
       const results = [];
       for (const t of tools) {
         const cwd = path.resolve(lib.HUB, t.path, t.test.cwd || ".");
         // bounded: a hung tool suite used to hang `belt test --all` forever
-        // (with shell:true the timeout kills cmd.exe — the suite's own child
+        // (the timeout kills the direct child — the suite's own child
         // may still be orphaned, but the belt no longer waits on it)
-        const r = spawnSync(t.test.cmd, { cwd, shell: true, encoding: "utf8", timeout: 600000 });
+        const r = runTest(t, cwd, { inherit: false });
         const timedOut = r.error?.code === "ETIMEDOUT";
         const tail = timedOut ? "TIMED OUT after 10 min" : (r.stdout || r.stderr || "").trim().split(/\r?\n/).slice(-1)[0] || "";
         results.push({ id: t.id, ok: !timedOut && r.status === 0, tail });
@@ -439,10 +481,10 @@ const commands = {
     if (id) {
       const t = lib.findTool(id);
       if (!t) { console.error(`no tool "${id}"`); process.exitCode = 1; return; }
-      if (!t.test?.cmd) { console.error(`tool "${id}" has no test.cmd — add one to ${t.__file}`); process.exitCode = 1; return; }
+      if (!hasTest(t)) { console.error(`tool "${id}" has no test.argv (or test.cmd with test.shell:true) — add one to ${t.__file}`); process.exitCode = 1; return; }
       const cwd = path.resolve(lib.HUB, t.path, t.test.cwd || ".");
-      console.log(`running ${id} tests: ${t.test.cmd}  (cwd: ${cwd})\n`);
-      const r = spawnSync(t.test.cmd, { cwd, shell: true, stdio: "inherit", timeout: 600000 });
+      console.log(`running ${id} tests: ${(t.test.argv || [t.test.cmd]).join(" ")}  (cwd: ${cwd})\n`);
+      const r = runTest(t, cwd, { inherit: true });
       if (r.error?.code === "ETIMEDOUT") {
         console.error(`\n${id} tests timed out after 10 min — killed (the suite's own child may still be running orphaned)`);
         process.exitCode = 1;

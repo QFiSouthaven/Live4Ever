@@ -17,12 +17,19 @@
  * POST /api/remember      {text}
  *
  * Binds 127.0.0.1 only. Zero dependencies. See docs/DASHBOARD.md.
+ *
+ * S1 gate (every /api/* call, GET included): Host allowlist → Origin allowlist
+ * → x-belt-token header matching STORE/dashboard.token (per-startup CSPRNG,
+ * embedded in the page). 401 = stale tab, reload; 403 = foreign Host/Origin.
  */
 import http from "node:http";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   loadTools, listToolsStatus, statusAll, loadIdeas, memoryTail, listOutputs,
   startTool, stopTool, startAll, stopAll, doctorAll, addIdea, setIdeaStatus, remember, buildIdea, doWish, nowIso, findTool,
-  runtime, pidAlive,
+  runtime, pidAlive, STORE,
 } from "./lib.mjs";
 
 const HOST = "127.0.0.1";
@@ -31,6 +38,29 @@ const HOST = "127.0.0.1";
 const rawPort = Number(process.env.PORT);
 const PORT = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 4810;
 const MAX_BODY = 64 * 1024; // JSON bodies are capped at 64 KB
+
+// S1: loopback is NOT an authorization boundary — any local process can reach
+// :4810, and idea→build reaches npm install. Per-startup CSPRNG token, written
+// to the store and interpolated into the page, gates every /api/* call (GET
+// too: /api/state used to hand the whole store to any local process). Host +
+// Origin allowlists close DNS rebinding (a rebinding attack arrives with the
+// hostile hostname in Host). Same-user malware reading this file is a
+// documented accepted residual — the token closes the other-user/process gap.
+const TOKEN_FILE = path.join(STORE, "dashboard.token");
+const TOKEN = crypto.randomBytes(32).toString("hex");
+try {
+  fs.mkdirSync(STORE, { recursive: true });
+  fs.writeFileSync(TOKEN_FILE, TOKEN + "\n");
+} catch (e) {
+  // no token = no gated API; starting anyway would either wedge every call
+  // or tempt a fail-open fallback — die loudly instead
+  console.error(`serve.mjs: cannot write ${TOKEN_FILE} — refusing to start without its API token: ${e.message}`);
+  process.exit(1);
+}
+// built from the EFFECTIVE port (env PORT override included) — a stale
+// allowlist would 403 the dashboard on any non-default port
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, "127.0.0.1", "localhost"]);
+const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
 
 // ---------------------------------------------------------------- state
 
@@ -41,7 +71,7 @@ function buildState() {
   inflight = (async () => {
     const [status, tools, doctor] = await Promise.all([statusAll(), listToolsStatus(), doctorAll()]);
     const detail = new Map(status.tools.map((t) => [t.id, t]));
-    const canRun = new Map(loadTools().map((t) => [t.id, Boolean(t.run && t.run.cmd)]));
+    const canRun = new Map(loadTools().map((t) => [t.id, Boolean(t.run && (t.run.argv || t.run.cmd))]));
     for (const t of tools) {
       const d = detail.get(t.id);
       t.running = d ? d.running : t.status === "running";
@@ -256,6 +286,15 @@ const server = http.createServer(async (req, res) => {
   let pathname = "/";
   try { pathname = new URL(req.url, "http://127.0.0.1").pathname; } catch { /* keep "/" */ }
   try {
+    // S1 gate order: Host (kills DNS rebinding) → Origin (browsers send it on
+    // POST and CORS'd requests) → token on every /api/* → content-type (in
+    // handleApi). 401 tells a stale tab to reload; it gets a fresh token there.
+    const host = String(req.headers.host || "").toLowerCase();
+    if (!ALLOWED_HOSTS.has(host)) return sendJson(res, 403, { ok: false, message: "Host not allowed" });
+    const origin = req.headers.origin ? String(req.headers.origin).toLowerCase() : "";
+    if (origin && !ALLOWED_ORIGINS.has(origin)) return sendJson(res, 403, { ok: false, message: "Origin not allowed" });
+    if (pathname.startsWith("/api/") && req.headers["x-belt-token"] !== TOKEN)
+      return sendJson(res, 401, { ok: false, message: "missing or stale dashboard token — reload the page" });
     if (req.method === "GET" && pathname === "/") {
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
@@ -447,7 +486,8 @@ function toast(msg, ok){
   toastTimer = setTimeout(function(){ els.toast.className = 'toast'; }, 3500);
 }
 function post(path, body){
-  return fetch(path, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) })
+  // ${TOKEN} is interpolated by serve.mjs at page build time (per-startup token, S1)
+  return fetch(path, { method:'POST', headers:{ 'Content-Type':'application/json', 'x-belt-token': '${TOKEN}' }, body: JSON.stringify(body) })
     .then(function(r){
       return r.json().catch(function(){ return {}; }).then(function(j){
         if (!r.ok) throw new Error(j.message || ('HTTP ' + r.status));
@@ -554,10 +594,19 @@ function render(s){
   els.updated.textContent = 'updated ' + fmtTime(s.generatedAt);
 }
 function refresh(){
-  fetch('/api/state', { cache: 'no-store' })
-    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+  fetch('/api/state', { cache: 'no-store', headers:{ 'x-belt-token': '${TOKEN}' } })
+    .then(function(r){
+      // 401 = serve restarted since this tab loaded (tokens are per-startup)
+      if (r.status === 401) { els.err.textContent = 'dashboard restarted — this tab holds a stale token. Reload the page (F5).'; els.err.classList.remove('hidden'); throw new Error('stale-token'); }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
     .then(function(s){ render(s); els.err.classList.add('hidden'); })
-    .catch(function(){ els.err.classList.remove('hidden'); });
+    .catch(function(e){
+      if (String(e && e.message) === 'stale-token') return;
+      els.err.textContent = 'lost contact with serve.mjs — retrying…';
+      els.err.classList.remove('hidden');
+    });
 }
 document.addEventListener('click', function(ev){
   var b = ev.target && ev.target.closest ? ev.target.closest('button[data-act]') : null;

@@ -11,7 +11,8 @@
     "generated-apps/ holds previously built apps"
   ],
   "run": {
-    "cmd": "set PORT=3210&& npx tsx server.ts",
+    "argv": ["cmd.exe", "/c", "npx.cmd", "tsx", "server.ts"],
+    "env": { "PORT": "3210" },
     "port": 3210,
     "open": "http://localhost:3210"
   },
@@ -32,6 +33,6 @@
   ],
   "notes": "Port 3210 is FROZEN (Aether bridge expects it). tsc --noEmit passes. Server needs manual restart after server.ts edits (tsx, no watch).",
   "test": {
-    "cmd": "npm run harness"
+    "argv": ["cmd.exe", "/c", "npm.cmd", "run", "harness"]
   }
 }

@@ -12,7 +12,7 @@
  *     scripts + known deps, pyproject.toml (typer/fastapi/uvicorn/flask),
  *     .bat launchers, README/CLAUDE.md/AGENTS.md/PORTS.md port mentions
  *     (/:(\d{4,5})\b and "port NNNN" / "PORT=NNNN"), existing venv/node_modules.
- *   - Infers kind (web-app | service | suite | reference), run.cmd, port
+ *   - Infers kind (web-app | service | suite | reference), run.argv, port
  *     (--port wins, else most-mentioned port weighted config > docs),
  *     health URL, docs list, requires, tags.
  *   - Prints a header comment (INFERRED vs GUESSED/UNCERTAIN) then the JSON
@@ -215,32 +215,41 @@ function infer(root, opts) {
   else { kind = "reference"; kindWhy = "no runnable app signature (no server/frontend framework, no launcher)"; }
   inferred.push({ field: "kind", value: kind, evidence: kindWhy });
 
-  // ---- run
+  // ---- run (S2: drafts are born argv-native — a cmd string would need a
+  // shell at start time, so nothing inferred here may smuggle shell
+  // metacharacters into a draft; an operator who really wants a shell
+  // hand-writes run.cmd + run.shell:true afterwards)
+  const SHELLY = /[&|<>^%]/;
+  const npmArgv = (...a) => ["cmd.exe", "/c", "npm.cmd", ...a]; // npm/npx are .cmd shims Node won't spawn directly
   let run = null;
   if (kind === "suite") {
-    if (bat) { run = { cmd: bat }; inferred.push({ field: "run.cmd", value: bat, evidence: "root .bat launcher (first Start*.bat)" }); }
+    if (bat) { run = { argv: ["cmd.exe", "/c", bat] }; inferred.push({ field: "run.argv", value: `cmd.exe /c ${bat}`, evidence: "root .bat launcher (first Start*.bat)" }); }
     else if (subs.length) {
       const subPkg = readJsonSafe(path.join(root, subs[0], "package.json"));
-      const cmd = subPkg?.scripts?.dev ? "npm run dev" : subPkg?.scripts?.start ? "npm start" : null;
-      if (cmd) { run = { cmd, cwd: subs[0] }; inferred.push({ field: "run.cmd", value: `${cmd} (cwd ${subs[0]})`, evidence: "first sub-project package.json scripts" }); }
+      const npm = subPkg?.scripts?.dev ? ["run", "dev"] : subPkg?.scripts?.start ? ["start"] : null;
+      if (npm) { run = { argv: npmArgv(...npm), cwd: subs[0] }; inferred.push({ field: "run.argv", value: `npm ${npm.join(" ")} (cwd ${subs[0]})`, evidence: "first sub-project package.json scripts" }); }
     }
   } else if (hasPkg && pkg.scripts?.dev) {
-    run = { cmd: "npm run dev" };
-    inferred.push({ field: "run.cmd", value: "npm run dev", evidence: "package.json scripts.dev" });
+    run = { argv: npmArgv("run", "dev") };
+    inferred.push({ field: "run.argv", value: "npm run dev", evidence: "package.json scripts.dev" });
   } else if (hasPkg && pkg.scripts?.start) {
-    run = { cmd: "npm start" };
-    inferred.push({ field: "run.cmd", value: "npm start", evidence: "package.json scripts.start" });
+    run = { argv: npmArgv("start") };
+    inferred.push({ field: "run.argv", value: "npm start", evidence: "package.json scripts.start" });
   } else if (exists(root, "app.py")) {
-    run = { cmd: "python app.py" };
-    inferred.push({ field: "run.cmd", value: "python app.py", evidence: "root app.py" });
+    run = { argv: ["python", "app.py"] };
+    inferred.push({ field: "run.argv", value: "python app.py", evidence: "root app.py" });
   } else if (exists(root, "main.py")) {
-    run = { cmd: "python main.py" };
-    inferred.push({ field: "run.cmd", value: "python main.py", evidence: "root main.py" });
+    run = { argv: ["python", "main.py"] };
+    inferred.push({ field: "run.argv", value: "python main.py", evidence: "root main.py" });
   } else if (bat) {
-    run = { cmd: bat };
-    inferred.push({ field: "run.cmd", value: bat, evidence: "first .bat launcher at repo root" });
+    run = { argv: ["cmd.exe", "/c", bat] };
+    inferred.push({ field: "run.argv", value: `cmd.exe /c ${bat}`, evidence: "first .bat launcher at repo root" });
   }
-  if (!run) uncertain.push("no run command inferred — kind stays 'reference'; fill run.cmd by hand if it is actually runnable");
+  if (run && run.argv.some((a) => SHELLY.test(a))) {
+    uncertain.push(`inferred run argv contains shell metacharacters (${run.argv.join(" ")}) — refused at generation; fill run.argv by hand if the launcher is really that named`);
+    run = null;
+  }
+  if (!run) uncertain.push("no run command inferred — kind stays 'reference'; fill run.argv by hand if it is actually runnable");
 
   // ---- health / open
   let health = null;
@@ -283,7 +292,7 @@ function infer(root, opts) {
   uncertain.push(`name "${name}" derived from directory name — edit if the project has a real product name`);
 
   const capabilities = [];
-  if (run) capabilities.push(`belt start: ${run.cmd}${run.cwd ? ` (cwd ${run.cwd})` : ""}${port ? ` on :${port}` : ""}`);
+  if (run) capabilities.push(`belt start: ${run.argv.join(" ")}${run.cwd ? ` (cwd ${run.cwd})` : ""}${port ? ` on :${port}` : ""}`);
   if (pkg?.scripts) {
     const others = Object.keys(pkg.scripts).filter((s) => !["dev", "start"].includes(s));
     if (others.length) capabilities.push(`npm scripts: ${others.join(", ")}`);
@@ -313,7 +322,7 @@ function infer(root, opts) {
 
   const manifest = {
     id, name, path: root, kind, summary, capabilities,
-    run: run ? { cmd: run.cmd, ...(run.cwd ? { cwd: run.cwd } : {}), ...(port ? { port } : {}), ...(open ? { open } : {}) } : null,
+    run: run ? { argv: run.argv, ...(run.cwd ? { cwd: run.cwd } : {}), ...(port ? { port } : {}), ...(open ? { open } : {}) } : null,
     health, requires, docs, status, tags, notes,
   };
 
