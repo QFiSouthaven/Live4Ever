@@ -30,6 +30,7 @@ import {
   loadTools, listToolsStatus, statusAll, loadIdeas, memoryTail, listOutputs,
   startTool, stopTool, startAll, stopAll, doctorAll, addIdea, setIdeaStatus, remember, buildIdea, doWish, nowIso, findTool,
   runtime, pidAlive, STORE,
+  IDEA_STATUSES, isIdeaStatus, isIdeaComplexity, asBool, notFalse, nonEmptyStr, asText,
 } from "./lib.mjs";
 
 const HOST = "127.0.0.1";
@@ -61,6 +62,11 @@ try {
 // allowlist would 403 the dashboard on any non-default port
 const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, "127.0.0.1", "localhost"]);
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+// Phase 3 CSP: per-startup nonce for the page's inline script — 'unsafe-inline'
+// for scripts would make the CSP header theater (any injected inline script
+// runs); inline styles stay allowed (accepted), the page has no external assets
+const CSP_NONCE = crypto.randomBytes(16).toString("base64");
+const CSP = `default-src 'none'; script-src 'nonce-${CSP_NONCE}'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'`;
 
 // ---------------------------------------------------------------- state
 
@@ -119,7 +125,8 @@ function buildState() {
 // ---------------------------------------------------------------- API
 
 const bad = (message) => ({ status: 400, body: { ok: false, message } });
-const IDEA_STATUSES = ["new", "noted", "building", "built", "dropped"];
+// Phase 3: /api/do single-flight (see case below)
+let doInflight = false;
 const POST_ROUTES = new Set(["/api/start", "/api/stop", "/api/start-all", "/api/stop-all",
   "/api/idea", "/api/idea-status", "/api/idea-build", "/api/do", "/api/remember"]);
 // newlines in user strings would forge extra console lines (log injection)
@@ -171,15 +178,17 @@ async function handleApi(method, pathname, req) {
   const b = await readJsonBody(req);
   switch (pathname) {
     case "/api/start": {
-      if (typeof b.id !== "string" || !b.id) return bad("missing id");
-      const r = await startTool(b.id);
-      log(`POST /api/start ${b.id} -> ${r.message}`);
+      const id = nonEmptyStr(b.id);
+      if (!id) return bad("missing id");
+      const r = await startTool(id);
+      log(`POST /api/start ${id} -> ${r.message}`);
       return { status: r.ok ? 200 : 400, body: r };
     }
     case "/api/stop": {
-      if (typeof b.id !== "string" || !b.id) return bad("missing id");
-      const r = await stopTool(b.id);
-      log(`POST /api/stop ${b.id} -> ${r.message}`);
+      const id = nonEmptyStr(b.id);
+      if (!id) return bad("missing id");
+      const r = await stopTool(id);
+      log(`POST /api/stop ${id} -> ${r.message}`);
       return { status: r.ok ? 200 : 400, body: r };
     }
     case "/api/start-all": {
@@ -193,45 +202,48 @@ async function handleApi(method, pathname, req) {
       return { status: 200, body: { ok: true, results } };
     }
     case "/api/idea": {
-      if (typeof b.title !== "string" || !b.title.trim()) return bad("missing title");
+      const title = nonEmptyStr(b.title);
+      if (!title) return bad("missing title");
       const idea = addIdea({
-        title: b.title.trim(),
+        title,
         // coerce types: a JSON body could carry objects/arrays where strings
         // belong, and they would persist into ideas.json forever — objects
         // stringify to "[object Object]", so drop non-primitives outright
-        complexity: ["low", "med", "high"].includes(b.complexity) ? b.complexity : undefined,
-        mvp: typeof b.mvp === "string" || typeof b.mvp === "number" ? String(b.mvp) : undefined,
-        eta: typeof b.eta === "string" || typeof b.eta === "number" ? String(b.eta) : undefined,
+        complexity: isIdeaComplexity(b.complexity) ? b.complexity : undefined,
+        mvp: asText(b.mvp),
+        eta: asText(b.eta),
       });
       log(`POST /api/idea -> ${idea.id}: ${idea.title}`);
       return { status: 201, body: { ok: true, idea } };
     }
     case "/api/idea-status": {
-      if (typeof b.id !== "string" || !b.id || typeof b.status !== "string" || !b.status) return bad("missing id or status");
-      if (!IDEA_STATUSES.includes(String(b.status))) return bad(`status must be one of: ${IDEA_STATUSES.join(", ")}`);
-      const idea = setIdeaStatus(String(b.id), String(b.status));
+      const id = nonEmptyStr(b.id);
+      if (!id || !nonEmptyStr(b.status)) return bad("missing id or status");
+      if (!isIdeaStatus(b.status)) return bad(`status must be one of: ${IDEA_STATUSES.join(", ")}`);
+      const idea = setIdeaStatus(id, b.status);
       if (!idea) return { status: 404, body: { ok: false, message: `no idea with id "${b.id}"` } };
       log(`POST /api/idea-status ${b.id} -> ${idea.status}`);
       return { status: 200, body: { ok: true, idea } };
     }
     case "/api/idea-build": {
-      if (!b.id) return bad("missing id");
-      const idea = loadIdeas().ideas.find((x) => x.id === String(b.id));
-      if (!idea) return bad(`no idea with id "${b.id}"`);
-      if (idea.status === "built") return bad(`${b.id} is already built`);
+      const id = nonEmptyStr(b.id);
+      if (!id) return bad("missing id");
+      const idea = loadIdeas().ideas.find((x) => x.id === id);
+      if (!idea) return bad(`no idea with id "${id}"`);
+      if (idea.status === "built") return bad(`${id} is already built`);
       // "building" only persists after a failed/incomplete attempt (buildIdea
       // writes status post-POST), so it means "retry me", not "in flight" —
       // allow rebuilds from it (matches CLI semantics; only "built" is final).
-      // same bool()/notFalse() semantics the MCP server uses — string
-      // "true"/"false" must not silently mean the opposite on one entry point
-      const dryRun = b.dryRun === true || b.dryRun === "true";
-      const verify = !(b.verify === false || b.verify === "false"); // compile-verify by default (opt out: verify:false or "false")
+      // same asBool()/notFalse() semantics the MCP server uses (lib/validate) —
+      // string "true"/"false" must not silently mean the opposite on one entry point
+      const dryRun = asBool(b.dryRun);
+      const verify = notFalse(b.verify); // compile-verify by default (opt out: verify:false or "false")
       // A fresh live marker means a build is genuinely in flight (buildIdea
       // writes it synchronously at start) — don't stack a duplicate build on it.
       const bp = idea.build;
       const live = !dryRun && bp && (bp.phase === "generating" || bp.phase === "verifying" || bp.phase === "executing")
         && Date.now() - Date.parse(bp.startedAt || 0) < 45 * 60 * 1000;
-      if (live) return { status: 409, body: { ok: false, message: `build already in flight (${bp.phase}) — watch: belt idea show ${b.id}` } };
+      if (live) return { status: 409, body: { ok: false, message: `build already in flight (${bp.phase}) — watch: belt idea show ${id}` } };
       // buildIdea fails synchronously when the builder isn't registered — don't
       // answer started:true and toast "build started" for a build that never runs
       // mirror buildIdea: linkedActions ideas never touch the builder, and
@@ -242,27 +254,37 @@ async function handleApi(method, pathname, req) {
       // Fire-and-forget: a real build takes minutes (builder auto-start + long
       // POST + optional verify job). The page learns the outcome via the 5s
       // /api/state refresh.
-      Promise.resolve(buildIdea(String(b.id), { dryRun, verify }))
-        .then((r) => log(`build ${b.id}${dryRun ? " (dry-run)" : ""} -> ${r.ok ? "ok" : "FAILED: " + r.message}`))
-        .catch((e) => log(`build ${b.id} threw: ${e.message || e}`));
-      log(`POST /api/idea-build ${b.id}${dryRun ? " (dry-run)" : ""} -> started`);
+      Promise.resolve(buildIdea(id, { dryRun, verify }))
+        .then((r) => log(`build ${id}${dryRun ? " (dry-run)" : ""} -> ${r.ok ? "ok" : "FAILED: " + r.message}`))
+        .catch((e) => log(`build ${id} threw: ${e.message || e}`));
+      log(`POST /api/idea-build ${id}${dryRun ? " (dry-run)" : ""} -> started`);
       return { status: 200, body: { ok: true, started: true, ...(dryRun ? { dryRun: true } : {}) } };
     }
     case "/api/do": {
-      if (!b.wish || !String(b.wish).trim()) return bad("missing wish");
-      const wish = String(b.wish).trim();
-      const dryRun = b.dryRun === true || b.dryRun === "true"; // same string form as /api/idea-build
-      // Routing takes ~10s when the local LLM answers (routeWish falls back to
-      // lexical scoring when it doesn't); the page disables its button while
-      // waiting. autoBuild stays false — the page builds via /api/idea-build.
-      const r = await doWish(wish, { useLlm: true, autoBuild: false, dryRun });
-      log(`POST /api/do "${wish.slice(0, 80)}"${dryRun ? " (dry-run)" : ""} -> ${r.action} via ${r.routed.tool || "none"}`);
-      return { status: 200, body: r };
+      const wish = nonEmptyStr(b.wish);
+      if (!wish) return bad("missing wish");
+      // Phase 3 single-flight: a wish can take ~10s+ (LLM routing) and each one
+      // spawns LLM calls — concurrent wishes pile up. Process-local guard (CLI
+      // and MCP bypass it — documented residual).
+      if (doInflight) return { status: 409, body: { ok: false, message: "a /api/do is already running — one wish at a time" } };
+      const dryRun = asBool(b.dryRun); // same string form as /api/idea-build
+      doInflight = true;
+      try {
+        // Routing takes ~10s when the local LLM answers (routeWish falls back to
+        // lexical scoring when it doesn't); the page disables its button while
+        // waiting. autoBuild stays false — the page builds via /api/idea-build.
+        const r = await doWish(wish, { useLlm: true, autoBuild: false, dryRun });
+        log(`POST /api/do "${wish.slice(0, 80)}"${dryRun ? " (dry-run)" : ""} -> ${r.action} via ${r.routed.tool || "none"}`);
+        return { status: 200, body: r };
+      } finally {
+        doInflight = false; // finally-clear: a throwing doWish must not wedge the guard
+      }
     }
     case "/api/remember": {
-      if (!b.text || !String(b.text).trim()) return bad("missing text");
-      const r = remember(String(b.text).trim(), "dashboard");
-      log(`POST /api/remember -> ${String(b.text).trim().slice(0, 80)}`);
+      const text = nonEmptyStr(b.text);
+      if (!text) return bad("missing text");
+      const r = remember(text, "dashboard", { actor: "dashboard" });
+      log(`POST /api/remember -> ${text.slice(0, 80)}`);
       return { status: 200, body: { ok: true, ...r } };
     }
     default:
@@ -301,7 +323,7 @@ const server = http.createServer(async (req, res) => {
         "Cache-Control": "no-store",
         // dashboard is a top-level page only — framed it could be clickjacked
         "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "frame-ancestors 'none'",
+        "Content-Security-Policy": CSP,
       });
       return res.end(PAGE);
     }
@@ -312,7 +334,12 @@ const server = http.createServer(async (req, res) => {
     }
     sendJson(res, 404, { ok: false, message: "not found" });
   } catch (e) {
-    sendJson(res, e.status || 500, { ok: false, message: e.message || "server error" });
+    // Phase 3: 4xx messages are deliberate validation feedback and stay;
+    // unexpected 5xx go generic — internals (paths, stack fragments) only in
+    // the server log, never on the wire
+    if (e.status && e.status < 500) return sendJson(res, e.status, { ok: false, message: e.message || "bad request" });
+    log(`ERROR ${req.method} ${pathname}: ${e.stack || e.message || e}`);
+    sendJson(res, 500, { ok: false, message: "internal error — see the serve console" });
   }
 });
 
@@ -458,7 +485,7 @@ td.right,th.right{text-align:right}
   </div>
 </main>
 <div id="toast" class="toast"></div>
-<script>
+<script nonce="${CSP_NONCE}">
 (function(){
 "use strict";
 var REFRESH_MS = 5000;

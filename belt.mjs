@@ -140,7 +140,16 @@ const commands = {
   },
   async doctor(args) {
     const results = await lib.doctorAll();
-    if (args.includes("--json") || args.some((a) => a.startsWith("--json="))) { console.log(JSON.stringify({ checked: results.length, problems: results.filter((r) => !r.ok).length, results }, null, 2)); return; }
+    // Phase 3: the memory audit chain is a first-class doctor subject —
+    // a broken prev link means memory.jsonl was edited/deleted outside remember()
+    const chain = lib.verifyMemoryChain();
+    const seams = ["L4E_TOOLS_DIR", "L4E_STORE_DIR", "L4E_P0_MEMORY", "L4E_BACKUP_DIR", "L4E_LMSTUDIO_BASE", "L4E_OLLAMA_BASE", "L4E_LOCK_STALE_MS"]
+      .filter((k) => process.env[k]).map((k) => `${k}=${process.env[k]}`);
+    if (args.includes("--json") || args.some((a) => a.startsWith("--json="))) {
+      console.log(JSON.stringify({ checked: results.length, problems: results.filter((r) => !r.ok).length + (chain.ok ? 0 : 1), chain, seams, results }, null, 2));
+      if (!chain.ok) process.exitCode = 1;
+      return;
+    }
     let problems = 0;
     console.log(`doctor: checking ${results.length} tools\n`);
     for (const r of results) {
@@ -151,6 +160,9 @@ const commands = {
       for (const i of r.issues) console.log(`      - ${i}`);
       for (const w of r.warnings || []) console.log(`      ~ ${w}`);
     }
+    if (chain.ok) console.log(`  [ok] memory chain (${chain.entries} entries, ${chain.anchored} chained)`);
+    else { problems++; console.log(`  [!] memory chain\n      - BROKEN at line ${chain.brokenAt} — memory.jsonl was edited, deleted or inserted outside remember()`); }
+    if (seams.length) console.log(`  seams active: ${seams.join("  ")}`);
     console.log(`\ndoctor: ${problems} issue(s) found`);
     if (problems) process.exitCode = 1;
   },
@@ -159,6 +171,11 @@ const commands = {
     if (sub === "add") {
       const opt = parseFlags(args.slice(2));
       if (!args[1] || args[1].startsWith("--")) { console.error('usage: belt idea add "title" [--complexity low|med|high] [--mvp "..."] [--eta "2h"]'); process.exitCode = 1; return; }
+      // same enum the dashboard and MCP enforce (lib/validate) — a typo'd
+      // complexity sorts wrong in idea next and never surfaces
+      if (opt.complexity && !lib.isIdeaComplexity(opt.complexity)) {
+        console.error(`complexity must be one of: ${lib.IDEA_COMPLEXITIES.join(", ")}`); process.exitCode = 1; return;
+      }
       const i = lib.addIdea({ title: args[1], ...opt });
       console.log(`saved ${i.id}: ${i.title}`);
     } else if (sub === "list") {
@@ -283,9 +300,10 @@ const commands = {
     } else if (sub === "status") {
       if (!args[2]) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
       const st = args[2];
-      // same enum the dashboard and MCP enforce — a typo'd status strands the idea
-      if (!["new", "noted", "building", "built", "dropped"].includes(st)) {
-        console.error(`status must be one of: new, noted, building, built, dropped`); process.exitCode = 1; return;
+      // same enum the dashboard and MCP enforce (lib/validate) — a typo'd
+      // status strands the idea with no path left to fix it
+      if (!lib.isIdeaStatus(st)) {
+        console.error(`status must be one of: ${lib.IDEA_STATUSES.join(", ")}`); process.exitCode = 1; return;
       }
       const i = lib.setIdeaStatus(args[1], st);
       if (!i) { console.error("usage: belt idea status <idea-id> <new-status>"); process.exitCode = 1; return; }
@@ -336,11 +354,12 @@ const commands = {
     } else console.log(`manual: ${r.hint}`);
   },
   async call(raw) {
-    let autoStart = false, save = null;
+    let autoStart = false, save = null, allowAnyFile = false;
     const args = [];
     for (let i = 0; i < raw.length; i++) {
       const a = raw[i];
       if (a === "--start") { autoStart = true; continue; }
+      if (a === "--allow-any-file") { allowAnyFile = true; continue; } // Phase 3: @file is hub-contained unless waived
       if (a === "--save" || a.startsWith("--save=")) {
         save = a.startsWith("--save=") ? a.slice(7)
           : raw[i + 1] && !raw[i + 1].startsWith("--") ? raw[++i] : true;
@@ -349,8 +368,8 @@ const commands = {
       args.push(a);
     }
     const [id, method, p, body] = args;
-    if (!id || !method) { console.error("usage: belt call <tool-id> <METHOD> <path> [json-body|@file.json] [--start] [--save [name]]"); process.exitCode = 1; return; }
-    const r = await lib.restCall(id, method, p ?? "/", body, { autoStart });
+    if (!id || !method) { console.error("usage: belt call <tool-id> <METHOD> <path> [json-body|@file.json] [--start] [--save [name]] [--allow-any-file]"); process.exitCode = 1; return; }
+    const r = await lib.restCall(id, method, p ?? "/", body, { autoStart, allowAnyFile });
     if (r.status == null) { console.error(r.message); process.exitCode = 1; return; }
     console.log(`${r.method} ${r.url} -> ${r.status} ${r.statusText}`.trimEnd());
     if (r.body != null && r.body !== "")
@@ -394,7 +413,7 @@ const commands = {
     const drop = new Set([...(t ? t.drop : []), ...(k ? k.drop : [])]);
     const text = args.filter((_, i) => !drop.has(i)).join(" ");
     if (!text) { console.error('usage: belt remember "text" [--tool id] [--kind label]'); process.exitCode = 1; return; }
-    const r = lib.remember(text, "belt", { tool: t?.v || null, kind: k?.v || null });
+    const r = lib.remember(text, "belt", { tool: t?.v || null, kind: k?.v || null, actor: "cli" });
     console.log(`remembered${t?.v ? ` [tool:${t.v}]` : ""}${k?.v ? ` [kind:${k.v}]` : ""}${r.mirrored ? " (mirrored to P0 memory hub)" : ""}.`);
   },
   memory(args) {

@@ -48,10 +48,12 @@ const TOOLS = [
 
 // JSON from a harness is not type-safe: a string "false" is truthy, a missing
 // required arg would flow through as the literal "undefined". These normalize
-// before the lib call so declared schemas are actually enforced.
+// before the lib call so declared schemas are actually enforced. The coercion
+// guards live in lib/validate.mjs (serve.mjs and the CLI use the same ones);
+// `need` stays here because MCP signals a missing arg by throwing.
 const need = (v, name) => { if (v == null || (typeof v === "string" && !v.trim())) throw new Error(`${name} is required`); return typeof v === "string" ? v.trim() : v; };
-const bool = (v) => v === true || v === "true";
-const notFalse = (v) => !(v === false || v === "false"); // default-true flags
+const bool = lib.asBool;
+const notFalse = lib.notFalse;
 
 const handlers = {
   belt_list: async () => await lib.listToolsStatus(),
@@ -62,24 +64,23 @@ const handlers = {
   belt_doctor: async () => await lib.doctorAll(),
   idea_add: async (a) => {
     const title = need(a.title, "title");
-    if (a.complexity != null && !["low", "med", "high"].includes(a.complexity))
+    if (a.complexity != null && !lib.isIdeaComplexity(a.complexity))
       return { error: `complexity must be low|med|high, got "${a.complexity}"` };
-    // non-string mvp/eta/notes persist verbatim (objects → "[object Object]"
-    // in build prompts) — mirror serve.mjs's String() coercion
-    const str = (v) => (v == null ? undefined : String(v));
-    return lib.addIdea({ ...a, title, mvp: str(a.mvp), eta: str(a.eta), notes: str(a.notes) });
+    // non-string mvp/eta/notes used to persist verbatim (objects →
+    // "[object Object]" in build prompts) — asText drops non-primitives,
+    // identical to serve.mjs's coercion now that both use lib/validate
+    return lib.addIdea({ ...a, title, mvp: lib.asText(a.mvp), eta: lib.asText(a.eta), notes: lib.asText(a.notes) });
   },
   idea_list: async () => lib.loadIdeas().ideas,
   idea_link: async ({ id, tool, action }) => lib.linkIdea(need(id, "id"), need(tool, "tool"), typeof action === "string" ? action : undefined) ?? { error: `no idea "${id}"` },
   idea_status: async ({ id, status }) => {
-    // same enum the dashboard enforces — a typo'd status strands the idea
-    // (unknown pill, no build button) with no HTTP path left to fix it
-    const OK = ["new", "noted", "building", "built", "dropped"];
+    // same enum the dashboard enforces (lib/validate) — a typo'd status strands
+    // the idea (unknown pill, no build button) with no HTTP path left to fix it
     const cleanId = need(id, "id"); // use the trimmed value, not the raw arg
-    if (!OK.includes(String(status))) return { error: `status must be one of: ${OK.join(", ")}` };
+    if (!lib.isIdeaStatus(status)) return { error: `status must be one of: ${lib.IDEA_STATUSES.join(", ")}` };
     return lib.setIdeaStatus(cleanId, status) ?? { error: `no idea "${cleanId}"` };
   },
-  remember: async ({ text, tool, kind }) => lib.remember(need(text, "text"), "mcp", { tool: tool ? String(tool) : null, kind: kind ? String(kind) : null }),
+  remember: async ({ text, tool, kind }) => lib.remember(need(text, "text"), "mcp", { tool: tool ? String(tool) : null, kind: kind ? String(kind) : null, actor: "mcp" }),
   memory_tail: async ({ n }) => lib.memoryTail(n),
   output_save: async ({ name, content }) => {
     need(name, "name");

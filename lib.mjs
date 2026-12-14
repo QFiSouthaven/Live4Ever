@@ -9,6 +9,7 @@
  * imports resolve through `export *`).
  *
  *   lib/paths.mjs    hub locations, L4E_* env seams, backend URLs
+ *   lib/validate.mjs shared input guards (enums, bool coercion, text caps)
  *   lib/store.mjs    readJson/writeJson + the cross-process mkdir lock
  *   lib/tools.mjs    registry, process lifecycle, status/doctor, backups
  *   lib/net.mjs      httpRequest + loopback-pinned restCall
@@ -19,6 +20,7 @@
  *   lib/memory.mjs   remember/memoryTail + the output store
  */
 export * from "./lib/paths.mjs";
+export * from "./lib/validate.mjs";
 export * from "./lib/store.mjs";
 export * from "./lib/tools.mjs";
 export * from "./lib/net.mjs";

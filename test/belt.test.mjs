@@ -656,8 +656,21 @@ test("buildIdea linkedActions: live marker, merge-only writes, retired on finish
     await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
     fs.rmSync(manifestPath, { force: true });
     fs.writeFileSync(lib.IDEAS_FILE, snapshot + (snapshot.endsWith("\n") ? "" : "\n"));
-    const lines = fs.readFileSync(lib.MEMORY_FILE, "utf8").split(/\r?\n/).filter((l) => l && !l.includes("__selftest__"));
-    fs.writeFileSync(lib.MEMORY_FILE, lines.join("\n") + "\n");
+    // chain-aware cleanup: dropping a line mid-file would break the next
+    // survivor's prev link, so re-anchor each chained survivor on the previous
+    // survivor (first survivor loses prev → becomes the new genesis; legacy
+    // unchained lines stay verbatim — they're only legal as a prefix anyway)
+    const kept = [];
+    for (const line of fs.readFileSync(lib.MEMORY_FILE, "utf8").split(/\r?\n/).filter(Boolean)) {
+      if (line.includes("__selftest__")) continue;
+      let e = null; try { e = JSON.parse(line); } catch { }
+      if (e && typeof e.prev === "string") {
+        if (kept.length) e.prev = lib.sha256(kept[kept.length - 1]);
+        else delete e.prev;
+        kept.push(JSON.stringify(e));
+      } else kept.push(line);
+    }
+    fs.writeFileSync(lib.MEMORY_FILE, kept.length ? kept.join("\n") + "\n" : "");
     try {
       const p0 = lib.readJson(lib.P0_MEMORY);
       if (p0?.activityLog) {
@@ -759,7 +772,7 @@ function rawHttp(method, url, { body, headers } = {}) {
     const req = http.request({ host: u.hostname, port: u.port, path: u.pathname, method, headers: h }, (res) => {
       let text = "";
       res.on("data", (c) => { text += c; });
-      res.on("end", () => { let json = null; try { json = JSON.parse(text); } catch { } resolve({ status: res.statusCode, text, json }); });
+      res.on("end", () => { let json = null; try { json = JSON.parse(text); } catch { } resolve({ status: res.statusCode, text, json, headers: res.headers }); });
     });
     req.on("error", reject);
     if (body != null) req.write(typeof body === "string" ? body : JSON.stringify(body));
@@ -871,8 +884,141 @@ test("serve auth gate: token, Host and Origin matrix (isolated store)", async ()
     r = await rawHttp("GET", base + "/");
     assert.equal(r.status, 200);
     assert.ok(r.text.includes(token), "page must embed the startup token");
+    // CSP: a per-startup nonce guards the inline script — 'unsafe-inline' for
+    // scripts would make the whole header theater (any injected inline script runs)
+    const csp = r.headers["content-security-policy"] || "";
+    const nonce = (csp.match(/script-src 'nonce-([^']+)'/) || [])[1];
+    assert.ok(nonce, `script-src must carry a nonce, got: ${csp}`);
+    assert.ok(!csp.includes("script-src 'unsafe-inline'"), "script-src must not allow unsafe-inline");
+    assert.ok(r.text.includes(`<script nonce="${nonce}">`), "the inline script tag must carry the same nonce");
   } finally {
     serve.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("memory audit chain: genesis, tamper detection, concurrent appends (isolated store)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-chain-"));
+  const env = { ...process.env, L4E_STORE_DIR: dir, L4E_P0_MEMORY: path.join(dir, "p0-absent.json"), NODE_TEST_CONTEXT: "1" };
+  const mem = path.join(dir, "memory.jsonl");
+  const LIB = pathToFileURL(path.join(HUB, "lib.mjs")).href;
+  try {
+    // legacy prefix: pre-chain lines are legal only before the first anchored line
+    const legacy = [
+      JSON.stringify({ at: "2020-01-01T00:00:00.000Z", by: "legacy", text: "old one" }),
+      JSON.stringify({ at: "2020-01-02T00:00:00.000Z", by: "legacy", text: "old two" }),
+    ];
+    fs.writeFileSync(mem, legacy.join("\n") + "\n");
+    const run = (extra) => spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { remember, verifyMemoryChain } from ${JSON.stringify(LIB)};
+      ${extra || ""}
+      console.log(JSON.stringify(verifyMemoryChain()));
+    `], { encoding: "utf8", env, timeout: 60000 });
+    const parse = (r) => { assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout.trim().split(/\r?\n/).pop()); };
+
+    // genesis: the first post-upgrade entry anchors on the legacy tail, the
+    // chain verifies from that first anchored line, the legacy prefix stays legal
+    let v = parse(run(`for (let i = 0; i < 5; i++) remember("chain entry " + i, "selftest", { mirror: false });`));
+    assert.deepEqual({ ok: v.ok, entries: v.entries, anchored: v.anchored }, { ok: true, entries: 7, anchored: 5 });
+
+    // tamper: rewriting a chained line breaks the NEXT line's prev link
+    const lines = fs.readFileSync(mem, "utf8").split(/\r?\n/).filter(Boolean);
+    const pristine = lines.slice();
+    lines[3] = lines[3].replace("chain entry", "CHANGED entry");
+    fs.writeFileSync(mem, lines.join("\n") + "\n");
+    v = parse(run());
+    assert.equal(v.ok, false, "tampered line must break the chain");
+    assert.equal(v.brokenAt, 5, "break reported at the line whose prev no longer matches the tampered one");
+
+    // restore → ok again (the detector must not be always-fail)
+    fs.writeFileSync(mem, pristine.join("\n") + "\n");
+    assert.equal(parse(run()).ok, true);
+
+    // concurrent appends: two processes racing remember() must not fork the
+    // chain — the memory lock serializes prev-computation + append
+    await Promise.all([0, 1].map((k) => new Promise((resolve, reject) => {
+      const kid = spawn(process.execPath, ["--input-type=module", "-e", `
+        import { remember } from ${JSON.stringify(LIB)};
+        for (let i = 0; i < 5; i++) remember("kid ${k} entry " + i, "selftest", { mirror: false });
+      `], { env, stdio: "ignore" });
+      kid.on("error", reject);
+      kid.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`kid ${k} exited ${code}`))));
+    })));
+    v = parse(run());
+    assert.deepEqual({ ok: v.ok, entries: v.entries, anchored: v.anchored }, { ok: true, entries: 17, anchored: 15 },
+      "interleaved concurrent appends must stay chained");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("belt doctor verifies the memory chain (isolated store)", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-doctor-"));
+  try {
+    const env = { ...process.env, L4E_STORE_DIR: dir, NODE_TEST_CONTEXT: "1" };
+    const l1 = JSON.stringify({ at: "2020-01-01T00:00:00.000Z", by: "legacy", text: "old" });
+    const good = JSON.stringify({ at: "2020-01-02T00:00:00.000Z", by: "belt", text: "chained", prev: lib.sha256(l1) });
+    fs.writeFileSync(path.join(dir, "memory.jsonl"), l1 + "\n" + good + "\n");
+    // doctor counts live ports as issues, so assert on the chain field, not exit code
+    const doc = () => JSON.parse(spawnSync(process.execPath, [path.join(HUB, "belt.mjs"), "doctor", "--json"],
+      { encoding: "utf8", env, timeout: 120000 }).stdout);
+    let j = doc();
+    assert.deepEqual({ ok: j.chain.ok, entries: j.chain.entries, anchored: j.chain.anchored }, { ok: true, entries: 2, anchored: 1 });
+    const bad = JSON.stringify({ at: "2020-01-02T00:00:00.000Z", by: "belt", text: "chained", prev: "0".repeat(64) });
+    fs.writeFileSync(path.join(dir, "memory.jsonl"), l1 + "\n" + bad + "\n");
+    j = doc();
+    assert.equal(j.chain.ok, false);
+    assert.equal(j.chain.brokenAt, 2);
+    assert.ok(j.problems >= 1, "a broken chain must count as a problem");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("restCall confines @file bodies to the hub (isolated registry)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-atfile-"));
+  // restCall probes the port before parsing the body, so the fixture tool
+  // needs a live listener — the containment refusal must land before any request
+  const echo = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); });
+  });
+  await new Promise((r) => echo.listen(0, "127.0.0.1", r));
+  try {
+    const toolsDir = path.join(dir, "tools");
+    fs.mkdirSync(toolsDir);
+    fs.writeFileSync(path.join(toolsDir, "fake.tool.json"), JSON.stringify({
+      id: "fake", name: "Fake", path: dir, kind: "service", summary: "selftest only", run: { port: echo.address().port },
+    }));
+    const outside = path.join(dir, "outside.json");
+    fs.writeFileSync(outside, JSON.stringify({ secret: true }));
+    // async spawn, not spawnSync: the echo server lives in THIS process, and a
+    // synchronous spawn would block the event loop so it could never answer
+    const r = await new Promise((resolve, reject) => {
+      const kid = spawn(process.execPath, ["--input-type=module", "-e", `
+        import { restCall } from ${JSON.stringify(pathToFileURL(path.join(HUB, "lib.mjs")).href)};
+        const out = [];
+        out.push(await restCall("fake", "POST", "/x", ${JSON.stringify("@" + outside)}));
+        out.push(await restCall("fake", "POST", "/x", "@tools/prompt-enhancer.tool.json"));
+        out.push(await restCall("fake", "POST", "/x", ${JSON.stringify("@" + outside)}, { allowAnyFile: true }));
+        console.log(JSON.stringify(out.map((x) => (x.ok ? "sent" : x.message))));
+      `], {
+        cwd: HUB, env: { ...process.env, L4E_TOOLS_DIR: toolsDir, L4E_STORE_DIR: dir, NODE_TEST_CONTEXT: "1" },
+      });
+      let out = "", err = "";
+      kid.stdout.setEncoding("utf8"); kid.stderr.setEncoding("utf8");
+      kid.stdout.on("data", (d) => { out += d; });
+      kid.stderr.on("data", (d) => { err += d; });
+      kid.on("error", reject);
+      kid.on("exit", (code) => resolve({ status: code, stdout: out, stderr: err }));
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const [refused, inside, waived] = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+    assert.match(refused, /outside the hub/, "@file outside the hub must be refused");
+    assert.equal(inside, "sent", "hub-relative @file must pass containment");
+    assert.equal(waived, "sent", "allowAnyFile must waive containment");
+  } finally {
+    await new Promise((r) => { echo.close(r); echo.closeAllConnections?.(); });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
