@@ -36,27 +36,28 @@ lib.mjs:188-196) and **fails open**: an unprobeable pid is treated as a match,
 so a CIM hiccup never wedges start/stop. This one function is what makes
 `stopTool` safe ("never kills a recycled pid") and `ensureUp` honest.
 
-### startTool (lib.mjs:258-314)
+### startTool (lib.mjs:300-359)
 
 ```
 belt start aether-shunt
   │
-  ├─ portOpen(run.port)? ──yes──> "already listening on :3000"        :262
-  ├─ runtime record alive + pidMatchesRecord? ──yes──> "already starting" :267-270
-  │     └─ alive but cmd ≠ record (pid recycled) → drop stale record,  :271-274
+  ├─ portOpen(run.port)? ──yes──> "already listening on :3000"        :304
+  ├─ withRuntimeLock( …everything below runs under the lock… )         :311
+  ├─ runtime record alive + pidMatchesRecord? ──yes──> "already starting" :312-315
+  │     └─ alive but cmd ≠ record (pid recycled) → drop stale record,  :316-319
   │        fall through to a fresh spawn
-  ├─ cwd = HUB/<t.path>/<run.cwd>, must exist                          :276-277
-  ├─ open store/logs/<id>.log (append), spawn(cmd, {shell:true,        :278-287
+  ├─ cwd = HUB/<t.path>/<run.cwd>, must exist                          :321-322
+  ├─ open store/logs/<id>.log (append), spawn(cmd, {shell:true,        :323-332
   │    detached:true, stdio:["ignore",logFd,logFd], windowsHide:true})
-  │    — child inherits the fd; parent closes it immediately           :284-287
-  ├─ rival recorded between guard and save? → reap OUR duplicate,      :292-301
+  │    — child inherits the fd; parent closes it immediately           :327-331
+  ├─ rival recorded between guard and save? → reap OUR duplicate,      :333-344
   │    keep theirs (identity-gated: recycled rival pid doesn't count)
-  ├─ runtime.running[id] = {pid, startedAt, cmd, cwd, logPath}         :302-303
-  └─ verify-reapply ×2: a concurrent stale save may have clobbered      :306-312
+  ├─ runtime.running[id] = {pid, startedAt, cmd, cwd, logPath}         :346-347
+  └─ verify-reapply ×2: a lockless stale save may have clobbered        :348-356
        our record — re-apply on a fresh read, but a rival's new record wins
 ```
 
-The spawn is `detached` + `unref()` (lib.mjs:287) so the tool outlives the CLI
+The spawn is `detached` + `unref()` (lib.mjs:328) so the tool outlives the CLI
 process; all its stdout/stderr lands in `store/logs/<id>.log` forever (logs
 never rotate — that's why `tailLog`, lib.mjs:38-68, reads only the tail bytes
 and peeks one byte back to decide whether the first line in its window is a
@@ -64,7 +65,7 @@ partial line). `toolLogPath` runs the id through `path.basename` (lib.mjs:35)
 because MCP passes user-supplied ids and `path.join` would happily normalize
 `../..` out of the logs dir.
 
-### ensureUp — the autonomy primitive (lib.mjs:383-408)
+### ensureUp — the autonomy primitive (lib.mjs:430-455)
 
 ```
 ensureUp(id, {timeoutMs})          default 60s, coerced + capped at 10min  :385-388
@@ -79,13 +80,13 @@ ensureUp(id, {timeoutMs})          default 60s, coerced + capped at 10min  :385-
 ```
 
 Key subtlety: **a live pid is not "up"** — the loop waits for the port to
-actually bind (tsx cold starts take tens of seconds, lib.mjs:401). Adoption is
+actually bind (tsx cold starts take tens of seconds, lib.mjs:448). Adoption is
 port-based: a rival hand-started instance of a *portless* tool is not detected
-(only belt-tracked pids count, lib.mjs:395-396). `restCall(..., {autoStart})`
-routes through `ensureUp` with a 90 s budget (lib.mjs:584), and
-`verifyBuilderBuild` uses it to wake the builder (lib.mjs:883).
+(only belt-tracked pids count, lib.mjs:442-443). `restCall(..., {autoStart})`
+routes through `ensureUp` with a 90 s budget (lib.mjs:633), and
+`verifyBuilderBuild` uses it to wake the builder (lib.mjs:902).
 
-### stopTool (lib.mjs:340-376)
+### stopTool (lib.mjs:387-423)
 
 ```
 stopTool(id)
@@ -98,29 +99,29 @@ stopTool(id)
 ```
 
 The kill is *verified* (the old fire-and-forget reported "stopped" even when the
-kill failed and left an unkillable survivor, lib.mjs:356-359).
-`dropRuntimeRecord` (lib.mjs:322-338) re-reads runtime.json fresh before
+kill failed and left an unkillable survivor, lib.mjs:403-406).
+`dropRuntimeRecord` (lib.mjs:367-385) re-reads runtime.json fresh before
 deleting — stopTool holds its snapshot across a multi-second taskkill, and
 saving that stale object would clobber records another process added meanwhile.
 The `expectedPid` guard means a record replaced by a legitimate restart during
 the kill is left alone.
 
-### Self-heal: pruneRuntime on every status (lib.mjs:462-476)
+### Self-heal: pruneRuntime on every status (lib.mjs:509-525)
 
 `statusAll` (the most-polled path — CLI `belt status`, dashboard, `belt watch`)
-calls `pruneRuntime()` first (lib.mjs:479): it drops records whose pid is dead
+calls `pruneRuntime()` first (lib.mjs:528): it drops records whose pid is dead
 — deliberately dead-pid-only, no CIM probe, so it's cheap enough to run on
 every poll. Recycled-pid records survive pruning on purpose; the identity guard
 handles them where they matter (start/stop/ensureUp). Before writing, it
 re-reads the file and re-checks each dead id so a record another process added
-mid-sweep isn't clobbered (lib.mjs:468-473). A corrupt `runtime.json` is
+mid-sweep isn't clobbered (lib.mjs:515-520). A corrupt `runtime.json` is
 *quarantined* to `runtime.json.corrupt-<ts>` rather than silently replaced
 (lib.mjs:221-233) — the next start would otherwise rewrite it from an empty
 base and orphan every tracked pid.
 
 Health checks in this flow: `httpCheck` (lib.mjs:145-166) treats any HTTP
 status < 500 as ok and never throws (bad URLs, mid-body resets, timeouts all
-resolve `{ok:false}`); `toolRunning` (lib.mjs:237-241) is the cheap composite —
+resolve `{ok:false}`); `toolRunning` (lib.mjs:279-283) is the cheap composite —
 port open OR tracked pid alive (no identity check here; callers that act on it
 apply `pidMatchesRecord` themselves).
 
@@ -128,7 +129,7 @@ apply `pidMatchesRecord` themselves).
 
 ## 2. LLM substrate
 
-`llmChat` (lib.mjs:641-690) is the single chat entry point for everything in the
+`llmChat` (lib.mjs:690-739) is the single chat entry point for everything in the
 belt (CLI `belt llm`, `routeWish`, MCP `belt_llm`). The hard rule it enforces:
 **model loading is the operator's job — the belt only ever reads the loaded-model
 list and picks from it.** It never asks a backend to load, pull, or instantiate
@@ -151,7 +152,7 @@ llmChat(prompt, {model?, system?, maxTokens?})
        ├─ empty content ──> next model (an empty answer is NOT a
        │    success: callers can't tell it from a real reply)     :682-683
        └─ budget exhausted ──> fall through to Ollama            :671
-  ollamaChat (lib.mjs:614-634, called at :687)
+  ollamaChat (lib.mjs:663-683, called at :736)
   ├─ GET <OLLAMA_BASE>/api/tags; garbage payload → null          :615-619
   ├─ explicit model not in Ollama's list → null — NEVER POST an
   │    unknown name: Ollama auto-PULLS it (multi-GB download)     :620-622
@@ -162,8 +163,8 @@ llmChat(prompt, {model?, system?, maxTokens?})
 
 The backend URLs come from `LMSTUDIO_BASE`/`OLLAMA_BASE` (lib.mjs:30-31) and
 the same pair feeds `BACKENDS` (lib.mjs:75-78), which `statusAll` probes on
-every `belt status` (lib.mjs:480-484) — so "is the substrate up?" and "chat with
-it" read the exact same endpoints. The 90 s ladder budget (lib.mjs:645) exists
+every `belt status` (lib.mjs:529-533) — so "is the substrate up?" and "chat with
+it" read the exact same endpoints. The 90 s ladder budget (lib.mjs:694) exists
 because two wedged-but-listening backends used to burn ~4 minutes, and
 `serve /api/do` inherited that stall.
 
@@ -171,14 +172,14 @@ because two wedged-but-listening backends used to burn ~4 minutes, and
 
 ## 3. Wish routing
 
-`routeWish` (lib.mjs:726-748) implements the diagram's "tool selection" box
+`routeWish` (lib.mjs:775-797) implements the diagram's "tool selection" box
 (see [../ARCHITECTURE.md](../ARCHITECTURE.md)). It always computes the
 deterministic ranking first, uses the LLM only as a *validator-approved
 advisor*, and never throws.
 
-**Lexical scoring** — `scoreTools` (lib.mjs:699-719): the wish is lowercased,
+**Lexical scoring** — `scoreTools` (lib.mjs:748-768): the wish is lowercased,
 split on non-alphanumerics, words ≤2 chars and stopword-list words
-(lib.mjs:695-696) are dropped. Note the stopword list is deliberately *pure
+(lib.mjs:744-745) are dropped. Note the stopword list is deliberately *pure
 function words only* — "app", "build", "tool" are signal in this catalog, not
 noise. Each remaining word is a substring match against each tool:
 
@@ -193,17 +194,17 @@ list is returned in **every** routeWish result, so callers can show the
 fallback even when the LLM won.
 
 **LLM-assisted pick** (default): the catalog (id/name/kind/summary/capabilities)
-is embedded in a strict-JSON system prompt (lib.mjs:730) and sent through
+is embedded in a strict-JSON system prompt (lib.mjs:779) and sent through
 `llmChat`. The reply is regex-scraped for the first `{...}` block, parsed, and
 **validated against the catalog** — a picked id that isn't a registered tool is
-rejected (lib.mjs:737-738). The `method` field tells you which path decided:
+rejected (lib.mjs:786-787). The `method` field tells you which path decided:
 
 | `method` | when |
 |---|---|
-| `lexical` | `useLlm:false` (CLI `--no-llm`) — LLM never consulted, lib.mjs:728 |
-| `llm` | valid catalog id parsed from the LLM reply (alternatives filtered to known ids too, lib.mjs:739-740) |
-| `llm-none` | LLM explicitly answered `"tool":"none"` — nothing fits, lib.mjs:741-742 |
-| `lexical-fallback` | LLM unreachable, unparseable reply, or hallucinated id — top lexical pick wins, `llmNote` says why, lib.mjs:743-747 |
+| `lexical` | `useLlm:false` (CLI `--no-llm`) — LLM never consulted, lib.mjs:777 |
+| `llm` | valid catalog id parsed from the LLM reply (alternatives filtered to known ids too, lib.mjs:788-789) |
+| `llm-none` | LLM explicitly answered `"tool":"none"` — nothing fits, lib.mjs:790-791 |
+| `lexical-fallback` | LLM unreachable, unparseable reply, or hallucinated id — top lexical pick wins, `llmNote` says why, lib.mjs:792-796 |
 
 ---
 
@@ -221,49 +222,49 @@ store, trimmed):
   "createdAt": "…", "updatedAt": "…" }
 ```
 
-- **addIdea** (lib.mjs:823-841): id is `idea-<Date.now() base36>`, with a `-2`,
-  `-3`… suffix only on same-millisecond collision (lib.mjs:829-830) — because
+- **addIdea** (lib.mjs:842-860): id is `idea-<Date.now() base36>`, with a `-2`,
+  `-3`… suffix only on same-millisecond collision (lib.mjs:848-849) — because
   `linkIdea`/`setIdeaStatus` `find()` the first id match and would mutate the
   wrong idea. New ideas start `status:"new"`.
-- **linkIdea** (lib.mjs:843-855): appends `{tool, action, linkedAt}`; coerces a
+- **linkIdea** (lib.mjs:862-874): appends `{tool, action, linkedAt}`; coerces a
   non-array `linkedActions` (imported junk) to `[]` first.
-- **setIdeaStatus** (lib.mjs:857-871): free-form status string; resetting to
+- **setIdeaStatus** (lib.mjs:876-890): free-form status string; resetting to
   `new`/`noted` deletes `build.phase` — the documented crash-recovery path that
   stops the dashboard treating a crashed build as running for the full 45-min
-  window (lib.mjs:863-866).
-- **ideaNext** (lib.mjs:1116-1126): among `status:"new"`, sort by complexity
+  window (lib.mjs:882-885).
+- **ideaNext** (lib.mjs:1135-1145): among `status:"new"`, sort by complexity
   rank `low(0) < med|medium(1) < high(2) < unknown/null(3)`, tie-break oldest
   `createdAt`.
-- **loadIdeas** (lib.mjs:752-783): missing file = first run = `{ideas:[]}`;
+- **loadIdeas** (lib.mjs:801-832): missing file = first run = `{ideas:[]}`;
   present-but-mis-shaped is quarantined to `ideas.json.corrupt-<ts>` (same
   pattern as runtime.json); non-object entries inside the array are dropped
   loudly instead of crashing every consumer.
 
-### buildIdea (lib.mjs:926-1110) — two execution paths
+### buildIdea (lib.mjs:945-1129) — two execution paths
 
-Entry guards: already-`built` refuses (lib.mjs:930); a live in-flight marker
+Entry guards: already-`built` refuses (lib.mjs:949); a live in-flight marker
 (`build.phase` ∈ generating/verifying/executing, started < 45 min ago) refuses
 for *every* caller including MCP — the guard lives here, not in the CLI
-(lib.mjs:934-939). The prompt is title + `MVP scope:` + notes + `Target effort:`
-joined (lib.mjs:952-957). Because a build can run ~30 min, every write goes
-through `saveIdea` (lib.mjs:943-951): re-load the store under the lock and
+(lib.mjs:953-958). The prompt is title + `MVP scope:` + notes + `Target effort:`
+joined (lib.mjs:971-976). Because a build can run ~30 min, every write goes
+through `saveIdea` (lib.mjs:962-970): re-load the store under the lock and
 merge back only *this* idea's mutable fields, so concurrent adds are never
 clobbered by this call's stale snapshot.
 
 **Path A — linkedActions** (idea has `linkedActions[].tool` entries,
-lib.mjs:960-1008): each action is executed in order with a heartbeat
-(`build.startedAt` refreshed between actions, lib.mjs:976-977) so the
+lib.mjs:979-1027): each action is executed in order with a heartbeat
+(`build.startedAt` refreshed between actions, lib.mjs:995-996) so the
 dashboard's freshness window reflects liveness. An action starting with `/` is
 POSTed as a REST path with `{prompt}` to its tool (tool auto-started via
-`ensureUp`, 10-min `restCall` budget, lib.mjs:983-986); any other action string
+`ensureUp`, 10-min `restCall` budget, lib.mjs:1002-1005); any other action string
 is recorded as guidance for the harness (`executed:false, ok:true`,
-lib.mjs:981). The idea reaches `"built"` only when every action is ok **and**
-none were manual (lib.mjs:988-990); otherwise it stays `"building"`.
+lib.mjs:1000). The idea reaches `"built"` only when every action is ok **and**
+none were manual (lib.mjs:1007-1009); otherwise it stays `"building"`.
 
-**Path B — drive-app-builder default** (no linked actions, lib.mjs:1010-1110):
+**Path B — drive-app-builder default** (no linked actions, lib.mjs:1029-1129):
 
 ```
-idea.build = {phase:"generating"} → save (blocks duplicate builds)   :1029-1031
+idea.build = {phase:"generating"} → save (blocks duplicate builds)   :1048-1050
 ensureUp("drive-app-builder")                                        :1033
 POST http://127.0.0.1:3210/api/request {prompt}   (600 s budget)     :1035
 resp.files → store/outputs/<id>/  — id must match /^[\w][\w.-]*$/
@@ -280,13 +281,13 @@ remember("<id> … → <status> … ", "belt", {kind:"build-outcome"})     :1094
 The trimmed response matters: the full builder reply (files with contents) can
 be megabytes, and `ideas.json` is re-parsed on every state refresh — old ideas
 in the live store still carry pre-trim full-file `build.response` blobs. Every
-failure path (`failBuild`, lib.mjs:1019-1024, and the outer catch,
-lib.mjs:1104-1109) retires the live marker as `phase:"failed"` with the error,
+failure path (`failBuild`, lib.mjs:1038-1043, and the outer catch,
+lib.mjs:1123-1128) retires the live marker as `phase:"failed"` with the error,
 so a crash never wedges the idea for 45 minutes. `dryRun` returns the payload
 without calling anything and doesn't even require the builder to be registered
-(lib.mjs:1012-1014).
+(lib.mjs:1031-1033).
 
-### verifyBuilderBuild (lib.mjs:881-911) — proof, not the builder's word
+### verifyBuilderBuild (lib.mjs:900-930) — proof, not the builder's word
 
 ```
 ensureUp("drive-app-builder", 90 s)                                  :883
@@ -306,7 +307,7 @@ background job; lib only polls. `"built"` is granted only when this job reports
 
 ### Auto memory log
 
-Both paths end with `remember(..., {kind:"build-outcome"})` (lib.mjs:996-997,
+Both paths end with `remember(..., {kind:"build-outcome"})` (lib.mjs:1015-1016,
 1094-1095) — best-effort: a memory-append failure (EPERM on the shared file)
 is warned about but must not misclassify a fully executed build as a crash.
 
@@ -314,7 +315,7 @@ is warned about but must not misclassify a fully executed build as a crash.
 
 ## 5. doWish — the whole diagram in one call
 
-`doWish` (lib.mjs:1137-1150) chains route → decide → act. It is the engine
+`doWish` (lib.mjs:1156-1169) chains route → decide → act. It is the engine
 behind `belt do "wish"`, the MCP `belt_do` tool, and the dashboard's live wish
 box (`POST /api/do`).
 
@@ -349,31 +350,36 @@ generate + compile-verify inline and blocks for it.
 Three JSON stores, three different consistency strategies — because they face
 different writers.
 
-### ideas.json — cross-process lock (`withIdeasLock`, lib.mjs:791-821)
+### Cross-process locks — `withFileLock` (lib.mjs:244-270)
 
-Dashboard + CLI + MCP all read-modify-write `ideas.json`, and a stale-snapshot
-write silently clobbers concurrent adds (the code comment records a verified
-15/16 loss under parallel load). Verify-retry can't fix this: the clobberer's
-own write contains its own id, so its verify passes. Hence a real lock:
+Dashboard + CLI + MCP all read-modify-write the JSON stores, and a
+stale-snapshot write silently clobbers concurrent adds (the code comment
+records a verified 15/16 loss under parallel load). Verify-retry can't fix
+this: the clobberer's own write contains its own id, so its verify passes.
+Hence a real lock, shared by both stores — `ideas.json.lock/` via
+`withIdeasLock` (lib.mjs:840) and `runtime.json.lock/` via `withRuntimeLock`
+(lib.mjs:277):
 
 ```
-withIdeasLock(fn)
-  lock = ideas.json.lock  (a DIRECTORY — mkdir is atomic across processes)  :792
-  token = "<pid>-<random>"  (ownership token)                               :796
-  up to 200 attempts:                                                       :798
-    mkdir lock; write lock/token → acquired                                 :800-803
-    EEXIST: if lock mtime older than 5 s → rm -rf and retry (stale steal)    :807
-    sleep 25 ms            (25 ms × 200 = 5 s max wait)                      :808
+withFileLock(lock, fn)
+  lock = <store>.lock  (a DIRECTORY — mkdir is atomic across processes)
+  token = "<pid>-<random>"  (ownership token)                               :245
+  up to 200 attempts:                                                       :247
+    mkdir lock; write lock/token → acquired                                 :249-252
+    EEXIST: if lock mtime older than 5 s → rm -rf and retry (stale steal)    :256
+    sleep 25 ms            (25 ms × 200 = 5 s max wait)                      :257
   fn() runs — degraded-but-UNLOCKED if the 5 s wait expired or the store
-  is unwritable (writeJson inside will fail loudly)                          :806,811
+  is unwritable (writeJson inside will fail loudly)                          :255,260
   finally: delete the lock ONLY if we acquired it AND lock/token still
   equals our token — a holder whose lock was stolen must never delete
-  the stealer's lock (that cascade let a third writer in)                    :814-819
+  the stealer's lock (that cascade let a third writer in)                    :263-269
 ```
 
-That transient `ideas.json.lock/` directory is normal operation, not
-corruption. `addIdea`/`linkIdea`/`setIdeaStatus` each wrap their whole
-read-modify-write in it; `buildIdea` wraps each incremental save (lib.mjs:943).
+Those transient `*.lock/` directories are normal operation, not corruption.
+`addIdea`/`linkIdea`/`setIdeaStatus` each wrap their whole read-modify-write
+in `withIdeasLock`; `buildIdea` wraps each incremental save (lib.mjs:962).
+`startTool`/`dropRuntimeRecord`/`pruneRuntime` wrap theirs in
+`withRuntimeLock`.
 
 ### JSON read/write atomicity (lib.mjs:80-107)
 
@@ -383,11 +389,11 @@ EPERM/EBUSY/EACCES — on Windows the dashboard/MCP poll these files constantly
 and a rename over a held-open file fails. `readJson` returns the fallback on
 parse failure but **warns loudly** when the file exists yet won't parse — a
 corrupt store silently becoming `{}` is pending data loss. The two big stores
-go further: `runtime()` (lib.mjs:214-234) and `loadIdeas()` (lib.mjs:752-783)
+go further: `runtime()` (lib.mjs:214-234) and `loadIdeas()` (lib.mjs:801-832)
 *quarantine* the bad file to `*.corrupt-<timestamp>` before falling back, so
 the damage is recoverable.
 
-### memory.jsonl — append + P0 mirror (lib.mjs:1154-1188)
+### memory.jsonl — append + P0 mirror (lib.mjs:1173-1207)
 
 `remember(text, by, {tool, kind})` appends one JSON line
 `{at, by, text, tool?, kind?}` to `store/memory.jsonl` (real line:
@@ -395,34 +401,35 @@ the damage is recoverable.
 Then it *best-effort mirrors* into the P0 Root Memory Hub: read
 `E:\P0\memory.json`, and only if it parses with an `activityLog` array, push
 `{timestamp, project:"live4ever-belt", action:"remember", text}` and write it
-back (lib.mjs:1161-1176). Before writing it re-reads the hub file and appends
+back (lib.mjs:1180-1195). Before writing it re-reads the hub file and appends
 to the fresh copy if the length changed since the first read — so a concurrent
 hub rewrite isn't clobbered. E: absent / file missing / unparseable → mirror
 silently skipped, `mirrored:false`; the local log is the source of truth.
-`memoryTail(n,{tool})` (lib.mjs:1181-1188) parses each line (unparseable lines
+`memoryTail(n,{tool})` (lib.mjs:1200-1207) parses each line (unparseable lines
 survive as `{text: line}`), filters by tool *before* slicing, and clamps `n` so
 a negative can't slice from the front.
 
-### runtime.json — optimistic writes + self-heal
+### runtime.json — locked writes + self-heal
 
-No lock; instead every writer narrows its own lost-update window:
-`startTool` re-checks rivals before saving and verify-reapplies its record
-(lib.mjs:292-312), `dropRuntimeRecord` re-reads fresh with an `expectedPid`
-guard (lib.mjs:322-338), `pruneRuntime` re-reads before writing (lib.mjs:468-473),
-and corrupt files are quarantined (lib.mjs:221-233). Dead-pid records self-heal
-on every `belt status` via `pruneRuntime` (lib.mjs:479). Record shape as
-written at lib.mjs:302: `{pid, startedAt, cmd, cwd, logPath}` — `cmd` is what
-`pidMatchesRecord` compares against the live process. (A runtime.json lock is a
-known backlog item; the per-writer guards bound the damage rather than
-eliminate it.)
+Every read-modify-write cycle runs under `withRuntimeLock` (lib.mjs:277):
+`startTool` holds it across guard→spawn→record (lib.mjs:311-358), so two
+processes starting the same tool serialize instead of racing;
+`dropRuntimeRecord` re-reads fresh with an `expectedPid` guard inside the lock
+(lib.mjs:367-385); `pruneRuntime` sweeps and writes under the lock
+(lib.mjs:509-525). The verify-reapply guards stay as defense-in-depth against
+lockless writers, and corrupt files are still quarantined (lib.mjs:221-233).
+Dead-pid records self-heal on every `belt status` via `pruneRuntime`
+(lib.mjs:528). Record shape as written at lib.mjs:346:
+`{pid, startedAt, cmd, cwd, logPath}` — `cmd` is what `pidMatchesRecord`
+compares against the live process.
 
-### restCall — the loopback guard (lib.mjs:572-611)
+### restCall — the loopback guard (lib.mjs:621-660)
 
 The one sanctioned way to talk REST to a tool: resolves the port from the
 manifest, refuses full URLs and `//`-relative paths (it will only ever call
 `http://127.0.0.1:<port>`), validates the body as JSON (strips a Windows BOM,
 supports `@file` bodies), and treats 3xx as *not ok* (a redirect it won't
-follow). The underlying `httpRequest` (lib.mjs:518-565) never throws — every
+follow). The underlying `httpRequest` (lib.mjs:567-614) never throws — every
 transport failure resolves `{status:0, error}` — caps buffered responses at
 64 MB, and rejects non-token HTTP methods, so a typo can't crash the long-lived
 MCP server.
@@ -440,7 +447,7 @@ so a hermetic test sets the env and spawns a child process — the real
 | `L4E_TOOLS_DIR` | tool registry dir (lib.mjs:17) | **yes** (lib.mjs:26-27) |
 | `L4E_STORE_DIR` | all stores: ideas/memory/runtime/logs/outputs (lib.mjs:18) | **yes** |
 | `L4E_P0_MEMORY` | P0 mirror target instead of `E:\P0\memory.json` (lib.mjs:71) | **yes** |
-| `L4E_BACKUP_DIR` | `belt backup` output root (lib.mjs:429) | silent |
+| `L4E_BACKUP_DIR` | `belt backup` output root (lib.mjs:476) | silent |
 | `L4E_LMSTUDIO_BASE` | `LMSTUDIO_BASE` + `BACKENDS` probe (lib.mjs:30, 76) | silent |
 | `L4E_OLLAMA_BASE` | `OLLAMA_BASE` + `BACKENDS` probe (lib.mjs:31, 77) | silent |
 
@@ -451,7 +458,7 @@ runner (`NODE_TEST_CONTEXT`, lib.mjs:26), where the seam is expected. The quiet
 tier is silent because pointing the LLM probes at fakes (or backups at a temp
 dir) is harmless. Two follow-throughs worth knowing: `backupHub` copies the
 *active* `TOOLS_DIR`/`STORE` rather than the hub defaults when the seams are
-set (lib.mjs:434-436), and the warning line itself only prints the tools/store
+set (lib.mjs:481-483), and the warning line itself only prints the tools/store
 paths — with only `L4E_P0_MEMORY` set it fires while showing default paths.
 The LLM seams make `routeWish`/`llmChat`/`statusAll` testable without ever
 probing the real LM Studio (see §2's operator-only rule).
@@ -467,18 +474,18 @@ For a new contributor, in this order:
 2. **lib.mjs:80-108** — `readJson`/`writeJson`: the atomicity + loud-corruption
    pattern every store reuses.
 3. **lib.mjs:114-143** — `loadTools`/`findTool`: the manifest registry.
-4. **lib.mjs:179-408** — the lifecycle cluster: `pidAlive` → `pidMatchesRecord`
+4. **lib.mjs:179-455** — the lifecycle cluster: `pidAlive` → `pidMatchesRecord`
    → `startTool` → `stopTool` → `ensureUp`. Read `pidMatchesRecord` first; the
    rest make much more sense after it.
-5. **lib.mjs:614-690** — `ollamaChat` then `llmChat`: the ladder and the
+5. **lib.mjs:663-739** — `ollamaChat` then `llmChat`: the ladder and the
    never-load-a-model rule.
-6. **lib.mjs:695-748** — `scoreTools` → `routeWish`: lexical + LLM-advised routing.
-7. **lib.mjs:752-1126** — the idea pipeline: `loadIdeas` → `withIdeasLock` →
+6. **lib.mjs:744-797** — `scoreTools` → `routeWish`: lexical + LLM-advised routing.
+7. **lib.mjs:801-1145** — the idea pipeline: `loadIdeas` → `withIdeasLock` →
    `addIdea`/`linkIdea`/`setIdeaStatus` → `verifyBuilderBuild` → `buildIdea` →
    `ideaNext`. `buildIdea` is the biggest function in the file; read it with
    §4 of this doc open.
-8. **lib.mjs:1137-1150** — `doWish`: short, and it clicks once 6 and 7 are clear.
-9. **lib.mjs:1154-1209** — `remember`/`memoryTail`/`saveOutput`: the small
+8. **lib.mjs:1156-1169** — `doWish`: short, and it clicks once 6 and 7 are clear.
+9. **lib.mjs:1173-1228** — `remember`/`memoryTail`/`saveOutput`: the small
    stores' rules (mirror best-effort, path containment, Windows device names).
 10. Then the callers: `belt.mjs` (CLI dispatch, detached builds),
     `mcp/belt-mcp.mjs` (same functions, harness-shaped), `serve.mjs` (same

@@ -281,7 +281,8 @@ The live-marker phases `generating|verifying|executing` with `startedAt` inside
 **Lock semantics — `ideas.json.lock/`.** Dashboard + CLI + MCP all
 read-modify-write this file, and a stale-snapshot write silently clobbers
 concurrent adds (verify-retry can't fix it — the clobberer's own write contains
-its own id). So every mutation runs inside `withIdeasLock()`:
+its own id). So every mutation runs inside `withIdeasLock()` (the same
+mechanism guards `runtime.json` via `withRuntimeLock()` — see that section):
 
 - The lock is a **directory** `store/ideas.json.lock/` (`mkdir` is atomic
   across processes). It is transient — you only see it mid-write.
@@ -371,8 +372,10 @@ Populated shape (one key per running tool):
   `runtime.json.corrupt-<iso-stamp>` before the fresh `{running:{}}` fallback
   (so the loss is recoverable — the next start would otherwise rewrite it from
   the empty base and orphan every tracked pid).
-- No cross-process lock yet (known backlog item — same RMW class as ideas;
-  verify-retry mitigations are in place).
+- **Lock**: every read-modify-write cycle runs under `withRuntimeLock()`
+  (`runtime.json.lock/`, same mkdir-lock mechanism as ideas) — `startTool`,
+  `dropRuntimeRecord`, and `pruneRuntime` each hold it across their
+  read→save. The verify-reapply guards remain as defense-in-depth.
 
 ### `store/outputs/`
 

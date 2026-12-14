@@ -234,6 +234,48 @@ export function runtime() {
 }
 export const saveRuntime = (rt) => writeJson(RUNTIME_FILE, rt);
 
+/**
+ * Cross-process mutex built on mkdir atomicity — the store's only lock
+ * primitive (ideas.json and runtime.json share it; lock path = <file>.lock).
+ * Ownership token: a stealer (holder stalled past the stale window) replaces
+ * it, so each holder's finally only ever deletes ITS OWN lock — never one a
+ * stealer now owns (that cascade let a third writer in beside the holder).
+ */
+function withFileLock(lock, fn) {
+  const token = `${process.pid}-${Math.random().toString(36).slice(2)}`;
+  let acquired = false;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    try {
+      fs.mkdirSync(lock);
+      try { fs.writeFileSync(path.join(lock, "token"), token); } catch { }
+      acquired = true;
+      break;
+    }
+    catch (e) {
+      if (e.code !== "EEXIST") break; // store unwritable — proceed, writeJson fails loudly
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { recursive: true, force: true }); } catch { }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); // 25ms × 200 = 5s max wait
+    }
+  }
+  try { return fn(); }
+  // only delete a lock we actually created AND still own — the 5s-timeout path
+  // runs degraded-but-unlocked and must NOT rmSync the real holder's lock
+  finally {
+    if (acquired) {
+      try {
+        if (fs.readFileSync(path.join(lock, "token"), "utf8") === token) fs.rmSync(lock, { recursive: true, force: true });
+      } catch { }
+    }
+  }
+}
+
+/**
+ * Serialize runtime.json read-modify-write cycles across processes (CLI,
+ * dashboard and MCP server all mutate it). writeJson's tmp+rename keeps
+ * readers whole; the lock closes the lost-update window between read and save.
+ */
+export function withRuntimeLock(fn) { return withFileLock(RUNTIME_FILE + ".lock", fn); }
+
 export async function toolRunning(t) {
   if (t.run?.port && await portOpen(t.run.port)) return true;
   const rec = runtime().running?.[t.id];
@@ -261,80 +303,85 @@ export async function startTool(id) {
   if (!t.run?.cmd) return { ok: false, message: `tool "${id}" has no run command (kind: ${t.kind})` };
   if (t.run.port && await portOpen(t.run.port))
     return { ok: true, message: `${id}: already listening on :${t.run.port}` };
-  // A tracked-but-still-booting pid (cold starts take tens of seconds to bind
+  // The whole guard→spawn→record cycle runs under the runtime lock, so two
+  // processes starting the same tool serialize instead of racing. A
+  // tracked-but-still-booting pid (cold starts take tens of seconds to bind
   // the port) must not be double-spawned — the second spawn orphans the first
   // and overwrites its runtime record, so `belt stop` could never kill it.
-  const prior = runtime().running?.[id];
-  if (prior?.pid && pidAlive(prior.pid)) {
-    if (pidMatchesRecord(prior))
-      return { ok: true, message: `${id}: already starting/running (pid ${prior.pid}) — check: belt logs ${id}` };
-    // alive but a different program — the pid was recycled after the tool died;
-    // drop the stale record and fall through to a fresh spawn
-    const rt0 = runtime();
-    if (rt0.running?.[id]?.pid === prior.pid) { delete rt0.running[id]; saveRuntime(rt0); }
-  }
-  const cwd = path.resolve(HUB, t.path || ".", t.run.cwd || "."); // path optional in hand-written manifests
-  if (!fs.existsSync(cwd)) return { ok: false, message: `path missing: ${cwd}` };
-  fs.mkdirSync(LOGS_DIR, { recursive: true });
-  const logPath = toolLogPath(id);
-  const logFd = fs.openSync(logPath, "a");
-  let child;
-  try {
-    child = spawn(t.run.cmd, { cwd, shell: true, detached: true, stdio: ["ignore", logFd, logFd], windowsHide: true });
-  } finally {
-    fs.closeSync(logFd); // child inherited the handle at spawn time
-  }
-  child.unref();
-  const rt = runtime();
-  // re-check right before the save narrows (does not fully close) the
-  // concurrent-start window: a caller that recorded between our guard and this
-  // save wins, and we reap our own duplicate instead of orphaning their pid
-  const rival = rt.running?.[t.id];
-  // identity-gated: a rival record whose pid was recycled must not make us
-  // reap our own healthy spawn and report a bogus "already running"
-  if (rival?.pid && rival.pid !== child.pid && pidAlive(rival.pid) && pidMatchesRecord(rival)) {
+  return withRuntimeLock(() => {
+    const prior = runtime().running?.[id];
+    if (prior?.pid && pidAlive(prior.pid)) {
+      if (pidMatchesRecord(prior))
+        return { ok: true, message: `${id}: already starting/running (pid ${prior.pid}) — check: belt logs ${id}` };
+      // alive but a different program — the pid was recycled after the tool died;
+      // drop the stale record and fall through to a fresh spawn
+      const rt0 = runtime();
+      if (rt0.running?.[id]?.pid === prior.pid) { delete rt0.running[id]; saveRuntime(rt0); }
+    }
+    const cwd = path.resolve(HUB, t.path || ".", t.run.cwd || "."); // path optional in hand-written manifests
+    if (!fs.existsSync(cwd)) return { ok: false, message: `path missing: ${cwd}` };
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    const logPath = toolLogPath(id);
+    const logFd = fs.openSync(logPath, "a");
+    let child;
     try {
-      if (process.platform === "win32") spawn(`taskkill /PID ${child.pid} /T /F`, { shell: true, stdio: "ignore" });
-      else process.kill(-child.pid, "SIGTERM");
-    } catch { /* already gone */ }
-    return { ok: true, message: `${id}: already starting/running (pid ${rival.pid}) — duplicate spawn reaped`, pid: rival.pid };
-  }
-  rt.running[t.id] = { pid: child.pid, startedAt: nowIso(), cmd: t.run.cmd, cwd, logPath };
-  saveRuntime(rt);
-  // verify-retry: a concurrent startTool/pruneRuntime save can clobber our
-  // record from its stale snapshot (verified loss) — re-apply on a fresh read
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const fresh = runtime();
-    if (fresh.running?.[t.id]?.pid === child.pid) break; // ours survived
-    if (fresh.running?.[t.id]) break; // a rival recorded this id meanwhile — they win
-    fresh.running[t.id] = rt.running[t.id];
-    saveRuntime(fresh);
-  }
-  return { ok: true, message: `launched ${id} pid ${child.pid} (${t.run.cmd})`, pid: child.pid, open: t.run.open || null, logPath };
+      child = spawn(t.run.cmd, { cwd, shell: true, detached: true, stdio: ["ignore", logFd, logFd], windowsHide: true });
+    } finally {
+      fs.closeSync(logFd); // child inherited the handle at spawn time
+    }
+    child.unref();
+    const rt = runtime();
+    // defense-in-depth under the lock: a writer that bypassed it (older code,
+    // manual edit) still loses its race here instead of orphaning our pid
+    const rival = rt.running?.[t.id];
+    // identity-gated: a rival record whose pid was recycled must not make us
+    // reap our own healthy spawn and report a bogus "already running"
+    if (rival?.pid && rival.pid !== child.pid && pidAlive(rival.pid) && pidMatchesRecord(rival)) {
+      try {
+        if (process.platform === "win32") spawn(`taskkill /PID ${child.pid} /T /F`, { shell: true, stdio: "ignore" });
+        else process.kill(-child.pid, "SIGTERM");
+      } catch { /* already gone */ }
+      return { ok: true, message: `${id}: already starting/running (pid ${rival.pid}) — duplicate spawn reaped`, pid: rival.pid };
+    }
+    rt.running[t.id] = { pid: child.pid, startedAt: nowIso(), cmd: t.run.cmd, cwd, logPath };
+    saveRuntime(rt);
+    // verify-retry: a lockless stale writer can still clobber our record from
+    // its snapshot (verified loss) — re-apply on a fresh read
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const fresh = runtime();
+      if (fresh.running?.[t.id]?.pid === child.pid) break; // ours survived
+      if (fresh.running?.[t.id]) break; // a rival recorded this id meanwhile — they win
+      fresh.running[t.id] = rt.running[t.id];
+      saveRuntime(fresh);
+    }
+    return { ok: true, message: `launched ${id} pid ${child.pid} (${t.run.cmd})`, pid: child.pid, open: t.run.open || null, logPath };
+  });
 }
 
 /**
  * Delete one runtime record from a FRESH read of the file. stopTool holds its
  * snapshot across a taskkill that can take seconds — saving that stale object
  * would clobber records another process (dashboard/MCP/CLI, other tool) added
- * meanwhile. Re-reading narrows the lost-update window to milliseconds.
+ * meanwhile. The runtime lock plus this fresh read close that window.
  */
 export function dropRuntimeRecord(id, expectedPid) {
-  const rt = runtime();
-  const rec = rt.running?.[id];
-  if (!rec) return;
-  // If the record was replaced (tool restarted elsewhere) while our taskkill
-  // ran, the fresh record belongs to the NEW process — deleting it would
-  // orphan a live tool with no belt record.
-  if (expectedPid != null && rec.pid !== expectedPid) return;
-  delete rt.running[id];
-  saveRuntime(rt);
-  // a concurrent stale writer may have resurrected the record — re-delete once,
-  // but only the SAME (killed) pid; a new pid means a legitimate restart
-  if (expectedPid != null && runtime().running?.[id]?.pid === expectedPid) {
-    const fresh = runtime();
-    if (fresh.running?.[id]?.pid === expectedPid) { delete fresh.running[id]; saveRuntime(fresh); }
-  }
+  return withRuntimeLock(() => {
+    const rt = runtime();
+    const rec = rt.running?.[id];
+    if (!rec) return;
+    // If the record was replaced (tool restarted elsewhere) while our taskkill
+    // ran, the fresh record belongs to the NEW process — deleting it would
+    // orphan a live tool with no belt record.
+    if (expectedPid != null && rec.pid !== expectedPid) return;
+    delete rt.running[id];
+    saveRuntime(rt);
+    // a lockless stale writer may have resurrected the record — re-delete once,
+    // but only the SAME (killed) pid; a new pid means a legitimate restart
+    if (expectedPid != null && runtime().running?.[id]?.pid === expectedPid) {
+      const fresh = runtime();
+      if (fresh.running?.[id]?.pid === expectedPid) { delete fresh.running[id]; saveRuntime(fresh); }
+    }
+  });
 }
 
 export async function stopTool(id) {
@@ -460,19 +507,21 @@ export function backupHub() {
  * poll; reused-pid records are handled by the identity guard where they matter.
  */
 export function pruneRuntime() {
-  const rt = runtime();
-  const dead = [];
-  for (const [id, rec] of Object.entries(rt.running || {}))
-    if (!pidAlive(rec?.pid)) dead.push(id);
-  if (dead.length) {
-    // re-read fresh before writing: a record another process added during our
-    // pidAlive sweep must not be clobbered by this stale snapshot
-    const fresh = runtime();
-    for (const id of dead)
-      if (fresh.running?.[id] && !pidAlive(fresh.running[id].pid)) delete fresh.running[id];
-    saveRuntime(fresh);
-  }
-  return dead.length;
+  return withRuntimeLock(() => {
+    const rt = runtime();
+    const dead = [];
+    for (const [id, rec] of Object.entries(rt.running || {}))
+      if (!pidAlive(rec?.pid)) dead.push(id);
+    if (dead.length) {
+      // re-read fresh before writing: a record another process added during our
+      // pidAlive sweep must not be clobbered by this stale snapshot
+      const fresh = runtime();
+      for (const id of dead)
+        if (fresh.running?.[id] && !pidAlive(fresh.running[id].pid)) delete fresh.running[id];
+      saveRuntime(fresh);
+    }
+    return dead.length;
+  });
 }
 
 export async function statusAll() {
@@ -788,37 +837,7 @@ export function loadIdeas() {
 // this — the clobberer's own write contains its own id, so its verify always
 // passes. mkdir is atomic across processes; a lock left by a crashed holder is
 // stolen after 5s so the store never wedges.
-export function withIdeasLock(fn) {
-  const lock = IDEAS_FILE + ".lock";
-  // ownership token: a stealer (holder stalled past the stale window) replaces
-  // it, so each holder's finally only ever deletes ITS OWN lock — never one a
-  // stealer now owns (that cascade let a third writer in beside the holder)
-  const token = `${process.pid}-${Math.random().toString(36).slice(2)}`;
-  let acquired = false;
-  for (let attempt = 0; attempt < 200; attempt++) {
-    try {
-      fs.mkdirSync(lock);
-      try { fs.writeFileSync(path.join(lock, "token"), token); } catch { }
-      acquired = true;
-      break;
-    }
-    catch (e) {
-      if (e.code !== "EEXIST") break; // store unwritable — proceed, writeJson fails loudly
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.rmSync(lock, { recursive: true, force: true }); } catch { }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); // 25ms × 200 = 5s max wait
-    }
-  }
-  try { return fn(); }
-  // only delete a lock we actually created AND still own — the 5s-timeout path
-  // runs degraded-but-unlocked and must NOT rmSync the real holder's lock
-  finally {
-    if (acquired) {
-      try {
-        if (fs.readFileSync(path.join(lock, "token"), "utf8") === token) fs.rmSync(lock, { recursive: true, force: true });
-      } catch { }
-    }
-  }
-}
+export function withIdeasLock(fn) { return withFileLock(IDEAS_FILE + ".lock", fn); }
 
 export function addIdea({ title, notes, complexity, mvp, eta }) {
   return withIdeasLock(() => {

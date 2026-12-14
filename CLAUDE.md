@@ -47,7 +47,7 @@ app), `toolLogPath`, `tailLog`, …)
   actions; a transient `ideas.json.lock/` dir appears during writes — cross-process
   lock, stolen after 5s, not corruption), `memory.jsonl` (shared memory log; mirrored to `E:\P0\memory.json`
   only when that file exists with an `activityLog` array — E: absent or file
-  missing → silently skipped, `mirrored:false`), `outputs/` (saved artifacts), `runtime.json` (pids;
+  missing → silently skipped, `mirrored:false`), `outputs/` (saved artifacts), `runtime.json` (pids, written under a transient `runtime.json.lock/` cross-process lock like ideas.json;
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
   `logs/` (captured stdout/stderr of belt-started tools).

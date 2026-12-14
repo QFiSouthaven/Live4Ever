@@ -1856,6 +1856,47 @@ test("withIdeasLock: a stale lock (>5s old) is stolen fast and cleaned up", () =
   assert.equal(out.gone, true, "lock cleaned up after the steal");
 });
 
+test("withRuntimeLock: a timed-out waiter never deletes the holder's lock", () => {
+  // same contract as the ideas lock: the 5s-timeout path runs
+  // degraded-but-unlocked and must NOT rmSync a lock it never acquired
+  const out = inStore("rtlockhold", (dir) => {
+    const lock = path.join(dir, "runtime.json.lock");
+    fs.mkdirSync(lock);
+    const future = new Date(Date.now() + 60000);
+    fs.utimesSync(lock, future, future); // keep the lock "fresh" for the whole budget
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs"; import path from "node:path";
+    const t0 = Date.now();
+    lib.withRuntimeLock(() => lib.saveRuntime({ running: { held: { pid: process.pid } } }));
+    console.log(JSON.stringify({
+      waited: Date.now() - t0,
+      lockKept: fs.existsSync(path.join(process.env.L4E_STORE_DIR, "runtime.json.lock")),
+      wrote: lib.runtime().running?.held?.pid === process.pid,
+    }));
+  `);
+  assert.ok(out.waited >= 4500, `waiter should burn its ~5s budget (waited ${out.waited}ms)`);
+  assert.equal(out.lockKept, true, "timed-out waiter must NOT rmSync the holder's lock");
+  assert.equal(out.wrote, true, "degraded (unlocked) write still lands");
+});
+
+test("withRuntimeLock: a stale lock (>5s old) is stolen fast and cleaned up", () => {
+  const out = inStore("rtlockstale", (dir) => {
+    const lock = path.join(dir, "runtime.json.lock");
+    fs.mkdirSync(lock);
+    const old = new Date(Date.now() - 6000);
+    fs.utimesSync(lock, old, old);
+  }, () => `
+    import * as lib from ${JSON.stringify(LIB_URL)};
+    import fs from "node:fs"; import path from "node:path";
+    const t0 = Date.now();
+    lib.withRuntimeLock(() => lib.saveRuntime({ running: {} }));
+    console.log(JSON.stringify({ ms: Date.now() - t0, gone: !fs.existsSync(path.join(process.env.L4E_STORE_DIR, "runtime.json.lock")) }));
+  `);
+  assert.ok(out.ms < 2000, `stale lock must be stolen fast (${out.ms}ms)`);
+  assert.equal(out.gone, true, "lock cleaned up after the steal");
+});
+
 test("backupHub nudges to prune past 10 snapshots", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-baknudge-"));
   try {
