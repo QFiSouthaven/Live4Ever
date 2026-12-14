@@ -163,12 +163,13 @@ or `belt_call` + `autoStart` → act → `remember` what was learned.
 The relative path resolves against the project root, so this file is portable
 if the hub moves. `CLAUDE.md` loads the belt context alongside it.
 
-### (b) Claude Code — user scope (open item: makes the belt visible everywhere)
+### (b) Claude Code — user scope (done: the belt is visible everywhere)
 
-Project scope only equips the belt inside the hub folder. To make all 23 tools
-visible from **every** project, register the server at user scope — run this
-yourself (it edits `~/.claude.json`, which agent sessions deliberately do not
-touch):
+Project scope only equips the belt inside the hub folder. The server is **also
+registered at user scope** (verified in `~/.claude.json` 2026-12-14), so all 23
+tools are visible from **every** project. If it ever needs re-registering, run
+this yourself (it edits `~/.claude.json`, which agent sessions deliberately do
+not touch):
 
 ```bat
 claude mcp add --scope user live4ever-belt -- node "C:\Users\Falki\Documents\Live4Ever\mcp\belt-mcp.mjs"
@@ -176,9 +177,7 @@ claude mcp add --scope user live4ever-belt -- node "C:\Users\Falki\Documents\Liv
 
 The absolute path is what makes this work from any cwd (the server self-locates
 its hub root). Verify with `claude mcp list`; remove with
-`claude mcp remove --scope user live4ever-belt`. Until this is run, opening
-Claude Code outside the hub means no belt tools — that is the current known gap,
-not a bug.
+`claude mcp remove --scope user live4ever-belt`.
 
 ### (c) Aether Shunt — bridge mount
 
