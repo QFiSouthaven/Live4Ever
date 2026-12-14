@@ -195,6 +195,17 @@
       "linkedActions": [],
       "status": "new",
       "createdAt": "2026-12-14T19:27:24.371Z"
+    },
+    {
+      "id": "idea-mxnp3y36",
+      "title": "new version: Logic layer — law-of-progression loop wrapping wish->act (envision -> find solution -> Review Agent -> result -> counter the result -> counter part -> discover opportunities -> rule of progression -> summarize with agents -> outcome), Mending Agent analyzes stages, reasoning supervises transitions; orchestrator pool (idea-mxnnznwz) is its execution substrate",
+      "notes": "",
+      "complexity": "high",
+      "mvp": "logic.mjs: run one wish through the full progression loop with llmChat stages + Review/Mending passes, store the transcript, no new UI",
+      "eta": "3 days",
+      "linkedActions": [],
+      "status": "new",
+      "createdAt": "2026-12-14T19:58:43.794Z"
     }
   ]
 }
