@@ -1,0 +1,127 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live4Ever Belt</title>
+<style>
+:root{
+  --bg:#0e1116; --panel:#161b23; --panel2:#1c232e; --border:#2a3342;
+  --text:#e6e9ef; --muted:#94a0b4; --accent:#7aa2f7;
+  --green:#3fb950; --red:#f47067; --amber:#d2a44a;
+}
+@media (prefers-color-scheme: light){ :root{
+  --bg:#f4f6f9; --panel:#ffffff; --panel2:#eef1f6; --border:#d7dde6;
+  --text:#1f2630; --muted:#5b6675; --accent:#3564d5;
+  --green:#1a7f37; --red:#c0453e; --amber:#9a6b15;
+} }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;
+  padding:20px 24px 14px;border-bottom:1px solid var(--border)}
+h1{margin:0;font-size:20px}
+.sub{color:var(--muted);font-size:13px}
+.head-right{font-size:12.5px;display:flex;gap:6px;align-items:center}
+.head-right .btn.small + .btn.small{margin-left:0}
+main{max-width:1180px;margin:0 auto;padding:18px 24px 48px;display:flex;flex-direction:column;gap:26px}
+section h2{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);margin:0 0 10px}
+.chips{display:flex;gap:10px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--border);
+  border-radius:999px;padding:6px 14px;font-size:13.5px}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+.dot.up{background:var(--green);box-shadow:0 0 6px var(--green)}
+.dot.down{background:var(--red)}
+.dot.off{background:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px;
+  display:flex;flex-direction:column;gap:6px}
+.card-head{display:flex;align-items:center;gap:8px}
+.tname{font-weight:600}
+.meta{color:var(--muted);font-size:12.5px}
+.summary{margin:0;font-size:13.5px}
+.actions{margin-top:auto;padding-top:8px}
+.btn{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:7px;
+  padding:5px 14px;font-size:13px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.danger{color:var(--red)}
+.btn.small{padding:3px 10px;font-size:12px}
+.pill{font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.pill.green{color:var(--green);border-color:var(--green)}
+.pill.blue{color:var(--accent);border-color:var(--accent)}
+.pill.amber{color:var(--amber);border-color:var(--amber)}
+.btn.small + .btn.small{margin-left:6px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);
+  border-radius:10px;overflow:hidden}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);text-align:left;
+  padding:9px 12px;border-bottom:1px solid var(--border)}
+td{padding:9px 12px;border-bottom:1px solid var(--border);font-size:13.5px;vertical-align:top}
+tr:last-child td{border-bottom:none}
+tr.dim td{opacity:.55}
+td.right,th.right{text-align:right}
+.cols{display:grid;grid-template-columns:3fr 2fr;gap:24px}
+@media(max-width:860px){.cols{grid-template-columns:1fr}}
+.log{list-style:none;margin:0;padding:0;max-height:340px;overflow:auto}
+.log li{padding:6px 0;border-bottom:1px dashed var(--border);font-size:13px}
+.log li:last-child{border-bottom:none}
+.tag{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);
+  border:1px solid var(--border);border-radius:4px;padding:0 5px}
+.files{list-style:none;margin:0;padding:0;font-size:13.5px}
+.files li{padding:6px 0;border-bottom:1px dashed var(--border)}
+.empty{color:var(--muted);font-size:13px;background:var(--panel);border:1px dashed var(--border);
+  border-radius:10px;padding:16px}
+.note-row{display:flex;gap:8px;margin-bottom:10px}
+.note-row input{flex:1;background:var(--panel);border:1px solid var(--border);color:var(--text);
+  border-radius:7px;padding:6px 10px;font-size:13px}
+.note-row input:focus{outline:none;border-color:var(--accent)}
+.banner{margin:12px 24px 0;background:rgba(244,112,103,.12);border:1px solid var(--red);
+  color:var(--red);border-radius:8px;padding:8px 14px;font-size:13px}
+.hidden{display:none}
+.muted{color:var(--muted)}
+.doctor-bad{color:var(--red);font-size:13px;padding:1px 0}
+.toast{position:fixed;right:18px;bottom:18px;max-width:380px;background:var(--panel);
+  border:1px solid var(--border);border-radius:9px;padding:10px 16px;font-size:13px;
+  opacity:0;transform:translateY(6px);transition:all .25s;pointer-events:none}
+.toast.show{opacity:1;transform:none}
+.toast.ok{border-color:var(--green)}
+.toast.bad{border-color:var(--red)}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Live4Ever Tool Belt</h1>
+    <div class="sub">local-first dashboard — backends, tools, ideas, memory</div>
+  </div>
+  <div class="head-right"><span id="updated" class="muted">updated 10:14:00 AM</span><span class="muted">· static snapshot</span>
+    <button class="btn small" id="start-all" data-act="start-all">start all</button>
+    <button class="btn small" id="stop-all" data-act="stop-all">stop all</button></div>
+</header>
+<div id="err" class="banner hidden">lost contact with serve.mjs — retrying…</div>
+<main>
+  <section><h2>LLM backends</h2><div id="backends" class="chips"><span class="chip"><span class="dot up"></span>LM Studio <span class="muted">HTTP 200</span></span><span class="chip"><span class="dot down"></span>Ollama <span class="muted">ECONNREFUSED</span></span></div></section>
+  <section><h2>Tools</h2><div id="tools" class="grid"><div class="card"><div class="card-head"><span class="dot off"></span><span class="tname">Aether Bridge (MCP daemon)</span><span class="pill ">runnable</span></div><div class="meta">aether-bridge · :4805 · service</div><p class="summary">Zero-dep Node MCP bridge daemon: real shell/FS execution + mounts stdio MCP servers (mcp-servers.json) + autonomy/initiative engines. Token-authed.</p><div class="meta">no health response</div><div class="actions"><button class="btn" data-act="start" data-id="aether-bridge">Start</button></div></div><div class="card"><div class="card-head"><span class="dot off"></span><span class="tname">Aether Shunt OS v3</span><span class="pill ">runnable</span></div><div class="meta">aether-shunt · :3000 · web-app</div><p class="summary">Local-first Cognitive OS SPA: Shunt (text transform), Weaver (planning), Foundry (multi-agent sim), Chat, Oraculum (telemetry), Chronicle, Mia assistant. Data client-side (IndexedDB).</p><div class="meta">no health response</div><div class="actions"><button class="btn" data-act="start" data-id="aether-shunt">Start</button></div></div><div class="card"><div class="card-head"><span class="dot off"></span><span class="tname">Development (APL)</span><span class="pill ">runnable</span></div><div class="meta">apl-development · :8767 · service</div><p class="summary">LLM code builder from the APL umbrella. Third sibling next to prompt-enhancer and round-robin.</p><div class="meta">no health response</div><div class="actions"><button class="btn" data-act="start" data-id="apl-development">Start</button></div></div><div class="card"><div class="card-head"><span class="dot up"></span><span class="tname">Drive App Builder (remix v3)</span><span class="pill green">running</span></div><div class="meta">drive-app-builder · :3210 · service</div><p class="summary">Local-first AI app factory: spec ingestion -&gt; Kanban tasks -&gt; build -&gt; auto-repair loop (&lt;=3 rounds) -&gt; export/ZIP -&gt; Tauri packaging. AI via LM Studio/Ollama, zero cloud.</p><div class="meta">healthy</div><div class="actions"><button class="btn danger" data-act="stop" data-id="drive-app-builder">Stop</button></div></div><div class="card"><div class="card-head"><span class="dot off"></span><span class="tname">Foundry Player (agent suite)</span><span class="pill ">runnable</span></div><div class="meta">foundry-player · suite</div><p class="summary">Zero-dependency Python local-LLM agent suite: App2 codex-clone CLI, App3 supervisor router, App4 conductor mission queue (machine-verified acceptance), App5 Foundry harness (9-tool agent + MCP server + Tkinter GUI), App6 client-finder.</p><div class="actions"><button class="btn" data-act="start" data-id="foundry-player">Start</button></div></div><div class="card"><div class="card-head"><span class="dot off"></span><span class="tname">P0 Root Memory Hub</span><span class="pill ">runnable</span></div><div class="meta">memory-hub · :4820 · memory</div><p class="summary">File-based multi-agent memory hub: root memory.json registry + per-project memory/ folders (blueprint, issues, agents, snapshots, ledger.jsonl). Resolution Synthesis agent statically analyzes src trees.</p><div class="meta">no health response</div><div class="actions"><button class="btn" data-act="start" data-id="memory-hub">Start</button></div></div><div class="card"><div class="card-head"><span class="dot off"></span><span class="tname">Prompt Enhancer (APL)</span><span class="pill ">runnable</span></div><div class="meta">prompt-enhancer · :8765 · service</div><p class="summary">Multi-pass AI prompt enhancer: Intent -&gt; Weakness -&gt; Rewrite -&gt; Score, with Persona/Magnitude/SoT transforms. NiceGUI studio + typer CLI.</p><div class="meta">no health response</div><div class="actions"><button class="btn" data-act="start" data-id="prompt-enhancer">Start</button></div></div><div class="card"><div class="card-head"><span class="dot off"></span><span class="tname">Round-Robin (APL)</span><span class="pill ">runnable</span></div><div class="meta">round-robin · :8766 · service</div><p class="summary">Two-LLM dialogue app over LM Studio LM Link (model name picks the machine), plus the 'Charlie' sandbox summarizer.</p><div class="meta">no health response</div><div class="actions"><button class="btn" data-act="start" data-id="round-robin">Start</button></div></div></div></section>
+  <section><h2>Doctor</h2><div id="doctor"><div class="meta">doctor: 7/8 ok</div><div class="doctor-bad">drive-app-builder: port :3210 already in use (already running?)</div></div></section>
+  <section>
+    <h2>Ideas</h2>
+    <div class="note-row">
+      <input id="wish" type="text" placeholder="wish for an app — routed to the best tool…" maxlength="300">
+      <button class="btn small" data-act="wish">wish it</button>
+    </div>
+    <div id="ideas"><table><thead><tr><th>Title</th><th>Status</th><th>Complexity</th><th>ETA</th><th class="right"></th></tr></thead><tbody><tr class="" title="created by belt do — routed via llm: It's a local-first AI app factory that takes a spec, breaks it into tasks, builds the app with auto-repair loops, and exports it as a runnable web app."><td>a tiny coin-flip web app that shows heads or tails with a flip button</td><td><span class="pill blue">new</span></td><td>—</td><td>—</td><td class="right"><button class="btn small" data-act="build" data-id="idea-mxijdagz">build</button><button class="btn small" data-act="built" data-id="idea-mxijdagz">mark built</button></td></tr><tr class="" title=""><td>smoke2</td><td><span class="pill ">dropped</span></td><td>low</td><td>—</td><td class="right"><button class="btn small" data-act="built" data-id="idea-mxiehmyf">mark built</button></td></tr><tr class="" title=""><td>smoke: linkedActions dry-run</td><td><span class="pill ">dropped</span></td><td>low</td><td>—</td><td class="right"><button class="btn small" data-act="built" data-id="idea-mxieh5i4">mark built</button></td></tr><tr class="dim" title="one HTML page with clock + phrase rotator"><td>status-ticker: single-page web app with a live clock and rotating motivational phrases, dark theme, no backend</td><td><span class="pill green">built</span></td><td>low</td><td>10m</td><td class="right"><span class="muted">done</span></td></tr><tr class="dim" title="belt json -&gt; services.toml generator script"><td>Point APL services.toml discovery at belt registry (single source of truth)</td><td><span class="pill green">built</span></td><td>med</td><td>1h</td><td class="right"><span class="muted">done</span></td></tr><tr class="dim" title="express: GET/POST issues + snapshots, atomic writes"><td>Wrap P0 memory hub manager.js in a tiny HTTP API with documented schema</td><td><span class="pill green">built</span></td><td>med</td><td>2h</td><td class="right"><span class="muted">done</span></td></tr><tr class="dim" title="extract /api/health + /api/settings into routes/ module"><td>Split drive-app-builder server.ts (4,406 lines) into route modules</td><td><span class="pill green">built</span></td><td>high</td><td>1 day</td><td class="right"><span class="muted">done</span></td></tr><tr class="dim" title="git init + initial commit of current tree"><td>Re-init git in APL (objects/refs lost, git says 'not a repository')</td><td><span class="pill green">built</span></td><td>low</td><td>15m</td><td class="right"><span class="muted">done</span></td></tr><tr class="dim" title="add entry to mcp-servers.json"><td>Wire belt MCP into Aether bridge</td><td><span class="pill green">built</span></td><td>low</td><td>10m</td><td class="right"><span class="muted">done</span></td></tr></tbody></table></div>
+  </section>
+  <div class="cols">
+    <section>
+      <h2>Memory <span class="muted">(last 15)</span></h2>
+      <div class="note-row">
+        <input id="note" type="text" placeholder="remember something…" maxlength="500">
+        <button class="btn small" data-act="remember">add</button>
+      </div>
+      <div id="memory"><ul class="log"><li><span class="meta">4:27:50 PM</span> <span class="tag">belt</span> docs/e2e/ reference set created 2026-12-12 (cli-reference, core-internals, mcp-integration, tool-reference, dashboard-and-data, runbook + index); audit drift fixed at source: manifest test counts now point at STATUS.md, round-robin port-resolution note added, DASHBOARD /api/start logPath, CLAUDE.md wording (verify-pass nuance, doctor exits 1 while tools run, belt json scope, call --start 90s / open ~2min, P0 mirror needs E:/P0/memory.json with activityLog)</li><li><span class="meta">2:20:28 PM</span> <span class="tag">belt</span> iteration-10 hardening landed (e0d7bff): ideas-lock ownership token (timed-out waiter can't cascade-delete a live holder's lock), garbage LLM payload guards + 90s ladder budget, loadTools/loadIdeas quarantine junk manifests+stores, serve requestTimeout+CSP+strict body types, belt open port-poll, import under lock, TOML quote-aware # strip, MCP 16MB cap on partial only. 81 tests green (+9). Backlog: async ideas lock, runtime.json lock, memory.jsonl rotation, /api/do timeout wrap, saveOutput wx, wrapper pid mapping</li><li><span class="meta">7:42:04 AM</span> <span class="tag">belt</span> iteration 9 closed (134792f, 72 green): ideas.json cross-process lock (verify-retry alone can't fix RMW loss — clobberer's verify passes); tailLog readSync-count + line-start peek; services-toml comment-aware triple-quote parity; MCP batch null-id + 16MB stdin cap; linkIdea/import linkedActions coercion; dryRun builder-free; belt test 10-min timeout; backupHub L4E_BACKUP_DIR seam; open-&gt;ensureUp; --save overwrite warn. Backlog: runtime.json lock (same RMW class), llmChat ladder budget, memory.jsonl rotation, /api/do timeout wrap, body caps, saveOutput wx, report same-day overwrite, wrapper pid mapping</li><li><span class="meta">6:20:12 AM</span> <span class="tag">belt</span> iteration 8 complete (202c9de/c4937bc/e315db9, 68 green): LLM model guard (Ollama auto-pull blocked), L4E_LMSTUDIO_BASE/OLLAMA_BASE seams, loadIdeas quarantine, MCP batch/null-id framing, tailLog tail-read, 64MB response cap, 3xx-not-ok, idea import sanitization, services-toml nospace-header+multiline parity, serve idea-build pre-check; docs drift closed; backlog left: llmChat ladder budget (~4min worst case), memory.jsonl growth/rotation, backupHub seam+prune, /api/do timeout wrap, body length caps</li><li><span class="meta">3:46:31 AM</span> <span class="tag">belt</span> iteration 7 complete: serve/MCP hardening (2cd4e9e) + lib/scripts round-8 (9c6307e) — writeJson EPERM rename retry, dropRuntimeRecord expectedPid, buildIdea id containment, ollamaChat empty-miss, services-toml header-comment + empty-foreign-table fixes, p0-synthesize 2xx; 58/58 tests green; note: lib auditor sent one probe POST /v1/chat/completions to LM Studio (bogus model, no load) before learning LM Studio answers any model name</li><li><span class="meta">1:08:06 AM</span> <span class="tag">belt</span> hardening round 6 (three-surface audit: belt-CLI/scripts/docs+test-gaps): belt.mjs — idea build rejects flags in id slot (idea build --async with no id re-dispatched itself detached forever, 148 gens/6s in audit repro); exit codes honest now (unknown cmd/sub -&gt; 1, start/stop --all aggregate failures, open on dead port); remember/memory flag() accept --name=value; top-level catch-all replaces stack dumps. services-toml --check now flags hand-written content --write would silently drop (live file's LAN-override block was being eaten in sync-reported files); [models] doc-block preserved -&gt; --write idempotent; locked-file refuses instead of skipping backup; pid-suffixed backup/tmp. p0-synthesize: fetch never throws + 30s timeout, JSON-guarded result, exit 1 on incomplete push. belt-add: decimal-only --port, port-collision warn. Docs: DASHBOARD CSRF examples+threat model, SERVICES-TOML new behaviors, prompt-enhancer LOCALAPPDATA, CLAUDE.md round 4-6 facts. +4 tests (43 green): MCP error-shape contract, MCP idea_build hits lib guard, lib in-flight guard direct, micro-guards. Commits 5d48512..73a3780.</li><li><span class="meta">11:32:00 PM</span> <span class="tag">belt</span> hardening round 5c (four-surface audit: serve/MCP/LLM/test-gaps): MCP — belt_ensure_up timeoutMs coercion (string made the poll loop hang forever), belt_logs path traversal closed via toolLogPath basename, required-arg + enum + boolean-string validation across handlers, buildIdea in-flight guard moved to lib (MCP path had none). serve — CSRF: POSTs now require Content-Type application/json (415; loopback did NOT stop cross-origin form POSTs), PORT validation (bad PORT was a sync crash), log-injection sanitize, /api/idea type coercion. lib — llmChat empty answer now fails the ladder instead of returning ok, builder response persisted trimmed (files→path+bytes; MBs were bloating ideas.json), memoryTail negative-n clamp, remember empty-text guard, belt do try/catch. Tests: ensureUp identity cases, probe fail-open via PATH-stripped child, backupHub seam test, runtime coercion variants, CSRF 415 + idea type coercion asserts; inStore now defaults L4E_P0_MEMORY (children never touch real E: — 5b leak fixed). 39 green. Scrubbed 3 audit test entries from E:\P0 hub.</li><li><span class="meta">11:14:32 PM</span> <span class="tag">belt</span> hardening round 5b: L4E_P0_MEMORY seam redirects the P0 mirror; all three memory tests converted to isolated-store child processes — real memory.jsonl and E:\P0 never touched by tests anymore, and the mirror path is now actually tested (was never exercised). 37 green.</li><li><span class="meta">10:43:40 PM</span> <span class="tag">belt</span> hardening round 5a: --flag=value parsing in belt parseFlags (+ --save=name on belt call), pruneRuntime() auto-reaps dead-pid runtime records on statusAll (crash/reboot leftovers no longer accumulate). +2 tests (37 green).</li><li><span class="meta">10:29:59 PM</span> <span class="tag">belt</span> hardening round 4b: six idea-store tests converted to L4E_STORE_DIR isolated-store child processes (round-trip, ideaNext, buildIdea dry-run, setIdeaStatus marker, build-refuses guard, idea import) — real store untouched, fresh-clone runtime.json ENOENT trap gone. Round-3 re-audit fixes: backupHub follows the seams (was backing up hub defaults while commands used redirected dirs), startTool rival re-check identity-gated (recycled rival pid no longer reaps our healthy spawn), remember() catch now warns instead of silent, ambient L4E_*_DIR warns at import outside the test runner, rootOf comment honesty. 35/35 green.</li><li><span class="meta">10:24:15 PM</span> <span class="tag">belt</span> hardening round 4a: pid-identity guard (CIM cmdline probe) gates startTool double-spawn guard, stopTool taskkill, and ensureUp; stopTool now waits for taskkill and verifies the pid died (was fire-and-forget ok:true); dead-pid records auto-clear; POSIX stop no longer strands records on ESRCH; runtime() quarantines corrupt runtime.json before falling back and coerces missing .running; pidAlive treats EPERM as alive; stopAll blast radius shrunk by kill-guard. +2 tests (35 green).</li><li><span class="meta">10:06:06 PM</span> <span class="tag">belt</span> hardening round 3 tail (adversarial review of round 2): p0-synthesize relative-target regression fixed (root cause: unresolved argv), remember() best-effort in buildIdea, CLI status enum, startTool loser pid, nul-trailing-space guard, guard message honesty. 34/34 green, pushed.</li><li><span class="meta">9:58:32 PM</span> <span class="tag">belt</span> hardening round 3: L4E_TOOLS_DIR/L4E_STORE_DIR seams, +4 tests (34 green x3 runs), suite soundness fixes from flakiness audit (child-process Date.now stub, isolated serve test, MCP helper hardening). Pushed.</li><li><span class="meta">9:16:35 PM</span> <span class="tag">belt</span> hardening round 2 tail: p0-synthesize explicit argv, services-toml backup ts + docs, belt-add case-insensitive clash, memory-hub runnable + stale note removed, phantom 8770 port dropped, manifest doc-list fixes, E:-absent test skip. All 30 tests green, pushed.</li><li><span class="meta">9:13:32 PM</span> <span class="tag">belt</span> hardening round 2 (commit c0a49ba): res-error handlers (mid-body reset no longer kills MCP server), buildIdea throw paths retire markers, linkedActions heartbeat, setIdeaStatus crash-recovery clears marker, CLI build guard matches dashboard, import in-file dedupe, output copy guard, doctor filter only for belt-owned ports, MCP array/notification framing, +12 regression tests (30 green). Deferred: pid-reuse identity check, --flag=value parsing, L4E_*_DIR test seams.</li></ul></div>
+    </section>
+    <section><h2>Outputs</h2><div id="outputs"><ul class="files"><li>belt-dashboard-snapshot.html</li><li>belt-dashboard.png</li><li>builder-model-pin-report.md</li><li>hardening-2026-12-11.md</li><li>health-probe.json</li><li>idea-mxhjmlbz</li><li>ideas-export.json</li><li>report-2026-12-10.md</li><li>server-ts-split-plan.md</li></ul></div></section>
+  </div>
+</main>
+<div id="toast" class="toast"></div>
+
+
+
+</body></html>
