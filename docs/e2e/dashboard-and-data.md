@@ -21,7 +21,23 @@ node serve.mjs
 
 Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
 
-- **Bind**: `127.0.0.1` only — never reachable from the network. No auth.
+- **Bind**: `127.0.0.1` only — never reachable from the network. Loopback is
+  **not** an authorization boundary (any local process can reach :4810, and
+  idea→build reaches `npm install`), so every `/api/*` call — `GET
+  /api/state` included — passes the S1 token gate below.
+- **S1 token gate**: at boot serve generates a CSPRNG token (32 random bytes,
+  hex) and writes it to `store/dashboard.token` (gitignored); if the file is
+  unwritable the server **refuses to start** (exit 1) rather than run
+  ungated. Gate order per request: **Host allowlist → Origin allowlist (only
+  when the header is present) → `x-belt-token` header on every `/api/*` →
+  content-type (POSTs, in `handleApi`)**. `401` = missing/wrong token — a
+  stale tab after a serve restart (tokens are per-startup); the page notices
+  and shows a "reload the page" banner. `403` = foreign `Host`/`Origin`
+  (DNS-rebinding guard — a rebinding attack arrives with the hostile hostname
+  in `Host`). The allowlists are built from the **effective** port (env
+  `PORT` override included). Same-user malware that reads
+  `dashboard.token` is a documented accepted residual — the token closes
+  the other-user/process gap.
 - **Port**: env `PORT` overrides 4810. The value is validated (round-10): a
   non-integer or out-of-range `PORT` silently falls back to 4810 instead of
   throwing at `listen()`. If the port is taken the server prints
@@ -30,11 +46,17 @@ Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
 - **Timeouts**: `server.requestTimeout = 30000` (30 s) — a stalled client
   (half-sent body, slow-loris) cannot pin a socket open forever.
 - **The page** (`GET /`) is one self-contained HTML file (inline CSS/JS, no
-  CDNs), auto-refreshing every 5 s. For the visual tour see
-  [../DASHBOARD.md](../DASHBOARD.md) — this document covers the API contract.
+  CDNs), auto-refreshing every 5 s. The token is interpolated into the page
+  at build time and sent on every fetch, so a normal browser session never
+  sees the 401. For the visual tour see [../DASHBOARD.md](../DASHBOARD.md) —
+  this document covers the API contract.
 - **Security headers on `/`**: `X-Frame-Options: DENY` +
-  `Content-Security-Policy: frame-ancestors 'none'` (clickjacking guard).
-  `GET /favicon.ico` answers `204`.
+  `Content-Security-Policy: default-src 'none'; script-src 'nonce-…';
+  style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'`.
+  The inline script carries a **per-startup nonce** — `'unsafe-inline'` for
+  scripts would make the CSP header theater (any injected inline script
+  would run); inline styles stay allowed (accepted) and the page has no
+  external assets. `GET /favicon.ico` answers `204`.
 - **Log injection guard**: every server-console log line has newlines stripped,
   so user strings (wish text, idea titles) cannot forge extra console lines.
 
@@ -48,25 +70,30 @@ Every response is JSON (`Cache-Control: no-store`). Errors use one envelope:
 
 | Rule | Status |
 |---|---|
+| Missing or wrong `x-belt-token` header on any `/api/*` call (`GET /api/state` included) | `401` |
+| `Host` not allowlisted, or a present `Origin` not allowlisted (DNS-rebinding guard) | `403` |
 | Unknown `/api/*` path (checked **before** method, so `GET /api/typo` is 404, not 405) | `404` |
 | Known POST route called with a non-POST method | `405` |
 | POST without `Content-Type: application/json` (CSRF guard — forces a CORS preflight a foreign origin cannot forge; a hostile page's form-POST would otherwise need no preflight) | `415` |
 | Body larger than **64 KB** (`MAX_BODY`) | `413` |
 | Body is not valid JSON | `400` |
 | Non-object JSON body (`null`, `5`, `"x"`) | treated as `{}` (empty body) |
-| Unhandled server error | `500` |
+| Unhandled server error | `500` — body is generic (`"internal error — see the serve console"`); internals (paths, stack fragments) go only to the server console, never on the wire. 4xx validation messages stay specific — they are deliberate feedback |
 
 The POST allowlist is exact — these nine paths and nothing else:
 `/api/start`, `/api/stop`, `/api/start-all`, `/api/stop-all`, `/api/idea`,
 `/api/idea-status`, `/api/idea-build`, `/api/do`, `/api/remember`
-(`POST_ROUTES`, serve.mjs:93). `GET /api/state` is handled before the
+(`POST_ROUTES`, serve.mjs:130). `GET /api/state` is handled before the
 allowlist.
 
 ### Endpoint reference
 
+Every row below additionally requires the `x-belt-token` header (401) and an
+allowlisted Host/Origin (403) — the S1 gate runs before routing.
+
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| GET | `/api/state` | — | `200` state object (below) | `500` |
+| GET | `/api/state` | — | `200` state object (below) | `401`/`403`/`500` |
 | POST | `/api/start` | `{id}` | `200 {ok:true, message, pid?, open?, logPath?}` | `400` missing id / unknown tool / no run cmd / path missing. "already listening" is `200 ok:true` |
 | POST | `/api/stop` | `{id}` | `200 {ok:true, message}` | `400` missing id / not tracked / taskkill failed / pid recycled (record cleared, process untouched) |
 | POST | `/api/start-all` | — (empty `{}` fine) | `200 {ok:true, results:[{id, ok, message}]}` — one entry per tool with a run cmd | — |
@@ -74,18 +101,25 @@ allowlist.
 | POST | `/api/idea` | `{title, complexity?, mvp?, eta?}` | `201 {ok:true, idea}` (new idea, `status:"new"`) | `400` missing/blank title |
 | POST | `/api/idea-status` | `{id, status}` | `200 {ok:true, idea}` | `400` missing id/status, or status not in `new\|noted\|building\|built\|dropped`; `404` no such idea |
 | POST | `/api/idea-build` | `{id, dryRun?, verify?}` | `200 {ok:true, started:true}` (+`dryRun:true`) — build runs in background | `400` missing/unknown id, already built, builder unregistered; `409` build in flight |
-| POST | `/api/do` | `{wish, dryRun?}` | `200` doWish result (below) — can take ~10 s (LLM routing) | `400` missing/blank wish |
-| POST | `/api/remember` | `{text}` | `200 {ok:true, mirrored}` (logged as `by:"dashboard"`) | `400` missing/blank text |
+| POST | `/api/do` | `{wish, dryRun?}` | `200` doWish result (below) — can take ~10 s (LLM routing) | `400` missing/blank wish; `409` another `/api/do` already running (single-flight) |
+| POST | `/api/remember` | `{text}` | `200 {ok:true, mirrored}` (logged as `by:"dashboard"`, `actor:"dashboard"`) | `400` missing/blank text |
 
-Input validation added in the round-10 hardening (serve.mjs):
+Input coercion runs through the shared guards in `lib/validate.mjs` — the
+**same** functions the MCP server and the CLI use (they used to be hand-rolled
+per front-end and drifted; one implementation now, imported through the
+`lib.mjs` façade):
 
 - `/api/idea` coerces types: `complexity` must be exactly `low`/`med`/`high`
-  (anything else is dropped, not stored); `mvp`/`eta` accept string or number
-  (stringified) and drop objects/arrays outright — a JSON body can't persist
-  `"[object Object]"` into `ideas.json` anymore.
+  (`isIdeaComplexity` — non-strings never match; anything else is dropped,
+  not stored); `mvp`/`eta` go through `asText`: strings are kept (capped at
+  4000 chars), numbers/booleans are stringified, objects/arrays are dropped
+  outright — a JSON body can't persist `"[object Object]"` into `ideas.json`
+  anymore. Required strings (`id`, `title`, `wish`, `text`, `status`) use
+  `nonEmptyStr` (trimmed, non-blank).
 - `/api/idea-build` and `/api/do` accept `dryRun` as `true` **or** the string
-  `"true"` (same for `verify:false` / `"false"`); `verify` defaults **true**
-  (compile-verify). String forms can't silently invert the flag.
+  `"true"` (`asBool`); `verify` defaults **true** (compile-verify) and only
+  `false`/`"false"` turn it off (`notFalse`). String forms can't silently
+  invert the flag.
 - `/api/idea-build` pre-checks that `drive-app-builder` is registered with a
   port before answering `started:true` — but only for real builder builds:
   `dryRun` and ideas with `linkedActions` must not 400 over a missing builder.
@@ -93,6 +127,11 @@ Input validation added in the round-10 hardening (serve.mjs):
   `generating|verifying|executing`, `startedAt` within **45 min**) returns
   `409 {ok:false, message:"build already in flight (<phase>) — watch: belt idea show <id>"}`.
   A stale `building` status (crashed build) is retryable — only `built` is final.
+- `/api/do` is **single-flight**: while a wish is routing (each one can spawn
+  ~10 s of LLM calls), concurrent POSTs get `409 {ok:false, message:"a /api/do
+  is already running — one wish at a time"}`. The guard is process-local to
+  serve.mjs — CLI and MCP bypass it (documented residual); it clears in a
+  `finally`, so a throwing `doWish` can't wedge it.
 
 ### `GET /api/state` shape
 
@@ -120,7 +159,7 @@ Notes:
 - Concurrent `/api/state` requests share **one** in-flight probe pass
   (deduped `buildState()`), so the page's 5 s refresh never piles up probes.
 - `tools[].running`/`detail` come from live port/health probes; `canRun` is
-  whether the manifest has `run.cmd`.
+  whether the manifest has a run command (`run.argv`, or `run.cmd`).
 - `doctor` issues matching `/already in use/` are suppressed **only** when the
   belt owns the port (live tracked pid in `runtime.json`); a foreign squatter
   keeps the conflict visible.
@@ -157,37 +196,41 @@ Notes:
 
 In PowerShell `curl` is an alias for `Invoke-WebRequest` — call **`curl.exe`**
 explicitly. The `'{\"key\":\"value\"}'` quoting below is the PowerShell-safe
-form (in cmd.exe use `"{\"key\":\"value\"}"` instead). Every POST **must** send
-`Content-Type: application/json` or it is rejected with 415.
+form (in cmd.exe use `"{\"key\":\"value\"}"` instead). Every call — GET
+included — **must** send `x-belt-token` matching `store\dashboard.token`
+(401 otherwise), and every POST **must** send `Content-Type: application/json`
+or it is rejected with 415. Load the token once per shell:
 
 ```powershell
+$tok = (Get-Content store\dashboard.token).Trim()
+
 # state (the only GET API route)
-curl.exe http://127.0.0.1:4810/api/state
+curl.exe http://127.0.0.1:4810/api/state -H "x-belt-token: $tok"
 
 # start / stop one tool
-curl.exe -X POST http://127.0.0.1:4810/api/start -H "Content-Type: application/json" -d '{\"id\":\"round-robin\"}'
-curl.exe -X POST http://127.0.0.1:4810/api/stop  -H "Content-Type: application/json" -d '{\"id\":\"round-robin\"}'
+curl.exe -X POST http://127.0.0.1:4810/api/start -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"id\":\"round-robin\"}'
+curl.exe -X POST http://127.0.0.1:4810/api/stop  -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"id\":\"round-robin\"}'
 
-# everything at once (empty body is fine — header still required)
-curl.exe -X POST http://127.0.0.1:4810/api/start-all -H "Content-Type: application/json"
-curl.exe -X POST http://127.0.0.1:4810/api/stop-all  -H "Content-Type: application/json"
+# everything at once (empty body is fine — headers still required)
+curl.exe -X POST http://127.0.0.1:4810/api/start-all -H "Content-Type: application/json" -H "x-belt-token: $tok"
+curl.exe -X POST http://127.0.0.1:4810/api/stop-all  -H "Content-Type: application/json" -H "x-belt-token: $tok"
 
 # ideas
-curl.exe -X POST http://127.0.0.1:4810/api/idea -H "Content-Type: application/json" -d '{\"title\":\"do the thing\",\"complexity\":\"low\",\"eta\":\"30m\"}'
-curl.exe -X POST http://127.0.0.1:4810/api/idea-status -H "Content-Type: application/json" -d '{\"id\":\"idea-mxh17fbp\",\"status\":\"built\"}'
-curl.exe -X POST http://127.0.0.1:4810/api/idea-build  -H "Content-Type: application/json" -d '{\"id\":\"idea-mxh17fbp\"}'
-curl.exe -X POST http://127.0.0.1:4810/api/idea-build  -H "Content-Type: application/json" -d '{\"id\":\"idea-mxh17fbp\",\"dryRun\":true}'
+curl.exe -X POST http://127.0.0.1:4810/api/idea -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"title\":\"do the thing\",\"complexity\":\"low\",\"eta\":\"30m\"}'
+curl.exe -X POST http://127.0.0.1:4810/api/idea-status -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"id\":\"idea-mxh17fbp\",\"status\":\"built\"}'
+curl.exe -X POST http://127.0.0.1:4810/api/idea-build  -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"id\":\"idea-mxh17fbp\"}'
+curl.exe -X POST http://127.0.0.1:4810/api/idea-build  -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"id\":\"idea-mxh17fbp\",\"dryRun\":true}'
 
 # wish box and memory
-curl.exe -X POST http://127.0.0.1:4810/api/do       -H "Content-Type: application/json" -d '{\"wish\":\"a tiny coin-flip web app\"}'
-curl.exe -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/json" -d '{\"text\":\"dashboard smoke test\"}'
+curl.exe -X POST http://127.0.0.1:4810/api/do       -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"wish\":\"a tiny coin-flip web app\"}'
+curl.exe -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"text\":\"dashboard smoke test\"}'
 ```
 
 PowerShell-native alternative (no quoting gymnastics):
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4810/api/start `
-  -ContentType "application/json" -Body '{"id":"round-robin"}'
+  -ContentType "application/json" -Headers @{ "x-belt-token" = $tok } -Body '{"id":"round-robin"}'
 ```
 
 `/api/idea-build` is fire-and-forget: it returns `started:true` immediately and
@@ -209,8 +252,9 @@ when another process holds the file open.
 | File | Written by | Purpose |
 |---|---|---|
 | `store/ideas.json` | CLI, dashboard, MCP (all via `lib.mjs`, under lock) | creative-idea pipeline |
-| `store/memory.jsonl` | `remember()` — CLI, dashboard, MCP, build outcomes | shared memory log (append-only) |
+| `store/memory.jsonl` | `remember()` — CLI, dashboard, MCP, build outcomes | shared memory log (append-only, audit-chained) |
 | `store/runtime.json` | `startTool`/`stopTool`/`pruneRuntime` | pid records of belt-started tools |
+| `store/dashboard.token` | `serve.mjs` at boot | per-startup CSPRNG API token for the S1 gate (gitignored; see Part 1) |
 | `store/outputs/` | `belt output save`, builder builds (`idea-<id>/`) | saved artifacts |
 | `store/logs/` | belt-started tools, detached builds | captured stdout/stderr |
 | `backups/belt-<stamp>/` | `belt backup` (`backupHub()` in lib.mjs) | snapshots |
@@ -287,12 +331,20 @@ mechanism guards `runtime.json` via `withRuntimeLock()` — see that section):
 - The lock is a **directory** `store/ideas.json.lock/` (`mkdir` is atomic
   across processes). It is transient — you only see it mid-write.
 - Inside it, a `token` file holds an ownership token
-  `<pid>-<random>` (round-10). A holder whose lock is older than **5 s** is
-  considered crashed and the waiter `rm -rf`s the lock (steal). Each holder's
+  `<pid>-<random>` (round-10). A holder whose lock is older than the stale
+  window — **10 s** (`LOCK_STALE_MS`, test seam `L4E_LOCK_STALE_MS`) — is
+  considered crashed: the would-be stealer `rm -rf`s the lock and re-`mkdir`s
+  **immediately** (mkdir is atomic, so two stealers can't both acquire — the
+  loser gets `EEXIST` and keeps waiting), replacing the token. Each holder's
   cleanup only deletes the lock if the token still matches its own — a
-  timed-out waiter can never delete a live holder's lock.
-- Waiters poll every 25 ms, max 200 attempts (5 s); after that they proceed
-  **unlocked** (degraded) rather than wedge forever.
+  timed-out waiter can never delete a live holder's lock — and a post-`fn()`
+  token re-check warns loudly (`warn: lock … was stolen while held`) when the
+  lock was replaced mid-write, because that write may be a lost update.
+- Waiters spin every 25 ms for the full stale window (400 attempts at the
+  default 10 s) — the waiter budget equals the window **by construction**, so
+  a waiter never gives up while a crashed holder's lock still blocks
+  everyone else. After that they proceed **unlocked** (degraded) rather than
+  wedge forever.
 
 **Corruption handling**: a present-but-unparseable or mis-shaped
 (`{}`, `[]`, non-object entries) `ideas.json` is quarantined to
@@ -302,21 +354,37 @@ stderr. Never silently overwritten.
 ### `store/memory.jsonl`
 
 Append-only JSON Lines — one `remember()` entry per line, newest at the end.
-Real lines (long ones truncated):
+Real lines (long ones truncated; the first two are pre-chain legacy lines,
+legal only as a file prefix — see the audit chain below):
 
 ```json
 {"at":"2026-12-10T03:38:07.661Z","by":"belt","text":"Belt boot: 8 tools registered, LM Studio up, Ollama down."}
-{"at":"2026-12-10T11:45:38.131Z","by":"dashboard","text":"dashboard smoke test"}
 {"at":"2026-12-12T20:20:28.118Z","by":"belt","text":"iteration-10 hardening landed (e0d7bff): ideas-lock ownership token…","tool":"belt","kind":"hardening"}
+{"at":"2026-12-14T23:01:37.782Z","by":"belt","actor":"auto","text":"do: \"build me a habit tracker web app\" → drive-app-builder (lexical, dry-run)","kind":"do-dispatch","prev":"1919cfea8f3f9a4902b5c10c63acd14ff341b9186e6af478ebc76943650148b6"}
 ```
 
 | Field | Always? | Notes |
 |---|---|---|
 | `at` | yes | ISO 8601 UTC |
-| `by` | yes | writer: `belt` (CLI/lib default), `dashboard` (POST /api/remember), … |
-| `text` | yes | the note (single line — CLI strips newlines) |
+| `by` | yes | writer: `belt` (CLI/lib default), `dashboard` (POST /api/remember), `mcp` |
+| `actor` | yes (since Phase 3) | who triggered it: `cli` (`belt remember`), `mcp`, `dashboard`, `auto` (belt-internal events: `tool-start`, `kill`, `build-dispatch`, `build-outcome`, `do-dispatch`); defaults to `by` when the caller doesn't set it |
+| `text` | yes | the note (single line — CLI strips newlines; capped at 8000 chars so one pathological line can't bloat the audit log) |
 | `tool` | optional | tool the note is about (only written when non-null) |
-| `kind` | optional | free-form label; seen in the wild: `learning`, `gotcha`, `decision`, `build-outcome`, `iteration`, `iteration-summary`, `hardening` |
+| `kind` | optional | free-form label; seen in the wild: `learning`, `gotcha`, `decision`, `build-outcome`, `iteration`, `iteration-summary`, `hardening`, `tool-start`, `kill`, `build-dispatch`, `do-dispatch` |
+| `prev` | chained entries | SHA-256 of the **previous raw line** — audit chain. Absent only on legacy lines written before the chain landed |
+
+**Audit chain (Phase 3)**: every append runs under a small memory lock
+(`memory.jsonl.lock/`, same mkdir mechanism as the other stores) and records
+`prev` = SHA-256 of the previous raw line, so interleaved appends from
+CLI/MCP/dashboard/builds can't fork the chain and an edit, delete or insert
+anywhere breaks the next `prev` link. Genesis rule: the unchained legacy
+lines are legal **only** as a file prefix — the chain verifies from the first
+anchored line onward. `belt doctor` runs `verifyMemoryChain()` as a
+first-class subject and reports `BROKEN at line N` when the chain is
+tampered with. Security events (`tool-start`, `kill`, `build-dispatch`,
+`do-dispatch`) are appended with `mirror:false` — they skip the P0 mirror so
+a sleeping E: drive can never stall them; the hub-local chain is the audit
+trail of record.
 
 Reads go through `memoryTail(n, {tool})`: unparseable lines degrade to
 `{text: "<raw line>"}` instead of throwing; `--tool` filters **before**
@@ -324,7 +392,8 @@ slicing so old matches survive. The dashboard shows the last 15.
 
 **P0 mirror**: after appending locally, `remember()` also appends to
 `E:\P0\memory.json` (`L4E_P0_MEMORY` overrides) — but only if that file exists
-and contains an `activityLog` array. The mirror entry shape is
+and contains an `activityLog` array, and only for calls that didn't pass
+`mirror:false` (the security events above). The mirror entry shape is
 `{timestamp, project:"live4ever-belt", action:"remember", text}` and the file's
 `updated` field is re-stamped; a concurrent rewrite of the hub file between
 read and write is detected (length check) and the append re-targets the fresh
@@ -348,8 +417,9 @@ Populated shape (one key per running tool):
     "drive-app-builder": {
       "pid": 18204,
       "startedAt": "2026-12-11T22:19:04.512Z",
-      "cmd": "npm run dev",
-      "cwd": "E:\\dev\\drive-app-builder",
+      "cmd": "cmd.exe /c npx.cmd tsx server.ts",
+      "argv": ["cmd.exe", "/c", "npx.cmd", "tsx", "server.ts"],
+      "cwd": "C:\\Dev\\Claude\\Projects\\remix_-drive-app-builder-3 (1)",
       "logPath": "…\\store\\logs\\drive-app-builder.log"
     }
   }
@@ -359,11 +429,19 @@ Populated shape (one key per running tool):
 | Field | Notes |
 |---|---|
 | key | tool id |
-| `pid` | spawned process id (detached, shell:true wrapper) |
+| `pid` | spawned process id (detached, argv spawn with `shell:false`) |
 | `startedAt` | ISO stamp |
-| `cmd` / `cwd` | recorded launch command + resolved working dir — `pidMatchesRecord()` compares `cmd` against the live process command line (Windows CIM probe) so a recycled pid is never killed |
+| `cmd` / `argv` | recorded launch command — argv-era records carry the manifest `argv` array **and** `cmd` as the joined human-readable legacy field; legacy records carry only `cmd`. The identity probe compares the needles (every argv element, or the `cmd` string) against the live process command line (Windows CIM probe) so a recycled pid is never killed |
+| `cwd` | resolved working dir |
 | `logPath` | captured stdout/stderr file |
 
+- **Kill path fails closed**: `stopTool` probes the pid's identity three ways
+  (`match` / `mismatch` / `unprobeable`). A CIM probe that can't answer is
+  **not** a blind taskkill — the stop is refused until the operator vouches
+  for the pid (`belt stop --force`, MCP `belt_stop` with `force:true`). A
+  `mismatch` (pid recycled) clears the record and never kills. The start /
+  `ensureUp` paths keep the fail-open behavior (`pidMatchesRecord`), so a CIM
+  hiccup never wedges a launch.
 - **Auto-prune**: `pruneRuntime()` runs on every `statusAll()` (so every
   `belt status`, `belt watch`, and dashboard refresh) and drops records whose
   pid is dead — the store self-heals after crashes/reboots. Reused-pid records
@@ -413,10 +491,12 @@ Real listing: `__selftest__-spawn.log`, `build-idea-mxijdagz.log`,
 
 `belt backup` snapshots to `backups/belt-<ISO-stamp>/` (`L4E_BACKUP_DIR`
 redirects the root). Included, when present: `tools/`, `docs/`, `scripts/`,
-`mcp/`, `test/`, `belt.mjs`, `lib.mjs`, `serve.mjs`, `CLAUDE.md`, `README.md`
-— plus **`store/` data files only** (`ideas.json`, `memory.jsonl`,
-`runtime.json`; `logs/` noise and `outputs/` bulk are skipped). With the
-`L4E_*_DIR` seam active it captures the redirected dirs, not the defaults.
+`mcp/`, `test/`, `lib/` (the split core — omitting it would back up only the
+`lib.mjs` re-export stub), `belt.mjs`, `lib.mjs`, `serve.mjs`, `CLAUDE.md`,
+`README.md` — plus **`store/` data files only** (`ideas.json`, `memory.jsonl`,
+`runtime.json`; `logs/` noise, `outputs/` bulk and `dashboard.token` are
+skipped). With the `L4E_*_DIR` seam active it captures the redirected dirs,
+not the defaults.
 Output: `backed up to <dest>\n  included: <items>`.
 
 Prune nudge: when the backup root holds **more than 10** `belt-*` snapshots,
@@ -443,8 +523,10 @@ weighted port mining — config/launcher weight 3 vs docs weight 1, infra ports
 1234/11434/4820 ignored outside configs) from **GUESSED / UNCERTAIN** items to
 verify, then the draft manifest JSON to stdout.
 
-- Infers `kind` (`web-app`|`service`|`suite`|`reference`), `run.cmd`
-  (`npm run dev`/`npm start`/`python app.py`/first `.bat`…), `health` URL,
+- Infers `kind` (`web-app`|`service`|`suite`|`reference`), `run.argv`
+  (drafts are born argv-native: `npm run dev`/`npm start`/`python app.py`/
+  first `.bat` wrapped in `cmd.exe /c`… — an inferred argv containing shell
+  metacharacters is refused at generation), `health` URL,
   `requires` (node_modules/venv/missing env templates), `docs`, `capabilities`,
   `tags`, `status`.
 - `--id` must be a lowercase slug; `--port` a decimal 1–65535.

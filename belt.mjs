@@ -146,8 +146,11 @@ const commands = {
     const seams = ["L4E_TOOLS_DIR", "L4E_STORE_DIR", "L4E_P0_MEMORY", "L4E_BACKUP_DIR", "L4E_LMSTUDIO_BASE", "L4E_OLLAMA_BASE", "L4E_LOCK_STALE_MS"]
       .filter((k) => process.env[k]).map((k) => `${k}=${process.env[k]}`);
     if (args.includes("--json") || args.some((a) => a.startsWith("--json="))) {
-      console.log(JSON.stringify({ checked: results.length, problems: results.filter((r) => !r.ok).length + (chain.ok ? 0 : 1), chain, seams, results }, null, 2));
-      if (!chain.ok) process.exitCode = 1;
+      const problems = results.filter((r) => !r.ok).length + (chain.ok ? 0 : 1);
+      console.log(JSON.stringify({ checked: results.length, problems, chain, seams, results }, null, 2));
+      // same contract as the human path: any issue (tool OR chain) exits 1 —
+      // scripts parsing --json must not need a second signal for "doctor failed"
+      if (problems) process.exitCode = 1;
       return;
     }
     let problems = 0;

@@ -160,6 +160,7 @@ test("backupHub snapshots core state (cleaned up)", () => {
     assert.ok(fs.existsSync(path.join(dest, "tools")), "tools copied");
     assert.ok(fs.existsSync(path.join(dest, "store", "ideas.json")), "ideas.json copied");
     assert.ok(fs.existsSync(path.join(dest, "belt.mjs")), "belt.mjs copied");
+    assert.ok(fs.existsSync(path.join(dest, "lib", "validate.mjs")), "lib/ copied (Phase 1 split — a backup of only the façade stub is no backup)");
     assert.ok(!fs.existsSync(path.join(dest, "store", "logs")), "logs excluded");
     assert.ok(copied.length >= 5, "reasonable include list");
   } finally {
@@ -511,6 +512,78 @@ test("pid probe fails OPEN when powershell is unresolvable (win32)", () => {
   const out = JSON.parse(r.stdout.trim());
   assert.equal(out.probe, null, "probe must report null when powershell is unresolvable");
   assert.equal(out.matches, true, "unprobeable pid must fail open (treated as a match)");
+});
+
+test("stopTool refuses to kill an unprobeable pid unless --force (win32)", async () => {
+  // S4: the fail-open identity guard protects STARTS, but the KILL path fails
+  // closed — when the CIM probe is unavailable, stopTool must refuse rather
+  // than taskkill a pid it cannot verify, and only --force overrides.
+  if (process.platform !== "win32") return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-blind-"));
+  const toolsDir = path.join(dir, "tools");
+  const storeDir = path.join(dir, "store");
+  fs.mkdirSync(toolsDir); fs.mkdirSync(storeDir);
+  fs.writeFileSync(path.join(toolsDir, "__selftest__-blind.tool.json"), JSON.stringify({
+    id: "__selftest__-blind", name: "Blind", path: HUB, kind: "service", summary: "selftest only",
+    run: { argv: ["node", "-e", "setTimeout(()=>{},60000)"] },
+  }));
+  const sleeper = spawn("node", ["-e", "setTimeout(()=>{},60000)"], { stdio: "ignore", windowsHide: true });
+  try {
+    // PATH = System32 + node's dir → powershell unresolvable (it lives in the
+    // WindowsPowerShell subdir, not System32) so the probe is unprobeable,
+    // while taskkill (System32) still resolves for the forced kill
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import * as lib from ${JSON.stringify(LIB_URL)};
+      const rt = lib.runtime(); rt.running = { ...(rt.running || {}), "__selftest__-blind":
+        { startedAt: lib.nowIso(), cwd: process.cwd(), logPath: "x", pid: Number(process.argv[1]), cmd: "node -e setTimeout", argv: ["node", "-e", "setTimeout(()=>{},60000)"] } };
+      lib.saveRuntime(rt);
+      const r1 = await lib.stopTool("__selftest__-blind");
+      const kept = !!lib.runtime().running["__selftest__-blind"];
+      const r2 = await lib.stopTool("__selftest__-blind", { force: true });
+      console.log(JSON.stringify({ r1ok: r1.ok, r1: r1.message, kept, r2ok: r2.ok, gone: !lib.runtime().running["__selftest__-blind"] }));
+    `, String(sleeper.pid)], {
+      encoding: "utf8", timeout: 60000,
+      env: { ...process.env, L4E_TOOLS_DIR: toolsDir, L4E_STORE_DIR: storeDir, NODE_TEST_CONTEXT: "1", PATH: `${process.env.SystemRoot}\\System32;${path.dirname(process.execPath)}` },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+    assert.equal(out.r1ok, false, "unprobeable pid must NOT be killed");
+    assert.match(out.r1, /refusing to kill blind/);
+    assert.ok(out.kept, "refusal must leave the record in place for the operator to check");
+    assert.equal(out.r2ok, true, "--force must override the refusal");
+    assert.ok(out.gone, "forced kill must clear the record");
+    await new Promise((res) => setTimeout(res, 500));
+    assert.ok(!lib.pidAlive(sleeper.pid), "forced kill must actually reap the pid");
+  } finally {
+    if (lib.pidAlive(sleeper.pid)) { try { process.kill(sleeper.pid); } catch { } }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("doctor warns on shell-opt-in and bare run.cmd manifests (isolated registry)", () => {
+  // S2: shell opt-ins are legal but loud — warnings, never issues (quarantine
+  // would brick working tools and make "doctor 0 issues" unpassable)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "l4e-docwarn-"));
+  try {
+    fs.writeFileSync(path.join(dir, "shelly.tool.json"), JSON.stringify({
+      id: "shelly", name: "S", path: HUB, kind: "service", summary: "selftest only", run: { cmd: "node -e 0", shell: true },
+    }));
+    fs.writeFileSync(path.join(dir, "bare.tool.json"), JSON.stringify({
+      id: "bare", name: "B", path: HUB, kind: "service", summary: "selftest only", run: { cmd: "node -e 0" },
+    }));
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { doctorAll } from ${JSON.stringify(LIB_URL)};
+      console.log(JSON.stringify((await doctorAll()).map((x) => ({ id: x.id, ok: x.ok, warnings: x.warnings }))));
+    `], { encoding: "utf8", timeout: 60000, env: { ...process.env, L4E_TOOLS_DIR: dir, NODE_TEST_CONTEXT: "1" } });
+    assert.equal(r.status, 0, r.stderr);
+    const rs = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+    const shelly = rs.find((x) => x.id === "shelly");
+    const bare = rs.find((x) => x.id === "bare");
+    assert.ok(shelly.ok && shelly.warnings.some((w) => /shell=true.*cmd\.exe/.test(w)), `shell opt-in must warn: ${JSON.stringify(shelly)}`);
+    assert.ok(bare.warnings.some((w) => /without run\.argv/.test(w)), `bare run.cmd must warn: ${JSON.stringify(bare)}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("runtime() quarantines a corrupt runtime.json instead of silently emptying it (isolated store)", () => {
@@ -1958,8 +2031,12 @@ test("concurrent addIdea from separate processes all survive (ideas lock)", asyn
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       lib.addIdea({ title: "race-" + process.env.RACE_N });
     `;
+    // L4E_LOCK_STALE_MS raises the waiter budget (window == budget by design):
+    // under a saturated machine (parallel agents, AV scans) node startup alone
+    // can approach the 10s default, and a timed-out waiter proceeds unlocked
+    // (loudly) — that degraded mode is not what this test is testing
     const outs = await Promise.all(Array.from({ length: N }, (_, i) =>
-      runNodeAsync(["--input-type=module", "-e", script], { L4E_STORE_DIR: dir, RACE_N: String(i) })));
+      runNodeAsync(["--input-type=module", "-e", script], { L4E_STORE_DIR: dir, RACE_N: String(i), L4E_LOCK_STALE_MS: "30000" })));
     for (const o of outs) assert.equal(o.status, 0, o.stderr.slice(0, 300));
     const ideas = JSON.parse(fs.readFileSync(path.join(dir, "ideas.json"), "utf8")).ideas;
     assert.equal(ideas.length, N, `all ${N} concurrent adds must survive (got ${ideas.length})`);

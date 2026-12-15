@@ -49,9 +49,13 @@ Behavioral details worth knowing when integrating:
 - **Results are JSON text.** Every successful tool result is
   `JSON.stringify(result, null, 2)` inside a single text content block.
 - **Input normalization:** the server does not trust harness JSON. Required
-  string args are trimmed and non-blank-checked (`"  "` is rejected as missing),
-  boolean flags accept `true`/`"true"`, and default-true flags (`verify`,
-  `useLlm`) are disabled only by `false`/`"false"`.
+  string args are trimmed and non-blank-checked (`"  "` is rejected as missing).
+  The coercion guards themselves live in `lib/validate.mjs` (`asBool`,
+  `notFalse`, the idea status/complexity enums, `asText`) — the **same**
+  functions `serve.mjs` and the CLI use, so all three front-ends coerce
+  identically (they used to be hand-rolled per surface and drifted). Boolean
+  flags accept `true`/`"true"`, and default-true flags (`verify`, `useLlm`)
+  are disabled only by `false`/`"false"`.
 - **Lifecycle:** the process exits cleanly when stdin closes and all in-flight
   requests have drained, and on stdout EPIPE (client vanished). Requests run
   concurrently — a long `idea_build` does not block other calls.
@@ -70,7 +74,7 @@ against the `TOOLS` array and the `lib.mjs` functions each handler calls.
 | `belt_list` | — | Every registered tool with live running status. |
 | `belt_info` | **`id`** | Full manifest for one tool: paths, capabilities, run command, ports, docs. Returns `{ error }` for an unknown id. |
 | `belt_start` | **`id`** | Launch a tool detached; returns pid and any URL to open. |
-| `belt_stop` | **`id`** | Stop a tool (verifies the kill landed; never kills a recycled pid). |
+| `belt_stop` | **`id`**, `force` (bool) | Stop a tool (verifies the kill landed; never kills a recycled pid). The kill path **fails closed**: when the CIM probe can't verify the pid's command line, the stop is refused — `force: true` vouches for the pid and overrides. |
 | `belt_status` | — | Health-check both LLM backends (LM Studio :1234, Ollama :11434) and every tool (health URL or port probe). Also prunes dead runtime records. |
 | `belt_doctor` | — | Static per-tool checks: paths exist, deps installed, ports free. |
 | `belt_logs` | **`id`**, `n` (default 40) | Tail the captured stdout/stderr log of a belt-started tool. |
@@ -80,7 +84,7 @@ against the `TOOLS` array and the `lib.mjs` functions each handler calls.
 
 | Tool | Params | Behavior |
 |---|---|---|
-| `belt_call` | **`id`**, **`method`**, **`path`**, `body` (object), `autoStart` (bool) | Call any tool's REST API by id — the registry resolves the port; traffic only ever goes to `127.0.0.1`. `path` must be a path (`/api/health`), not a full URL. `body` must be a JSON object — the CLI's `"@file"` body form is deliberately rejected here. `autoStart: true` launches the tool and waits up to 90 s for its port before sending. |
+| `belt_call` | **`id`**, **`method`**, **`path`**, `body` (object), `autoStart` (bool) | Call any tool's REST API by id — the registry resolves the port; traffic only ever goes to `127.0.0.1`. `path` must be a path (`/api/health`), not a full URL. `body` must be a JSON object — the CLI's `"@file"` body form is deliberately rejected here (and on the CLI, `restCall` now confines `@file` to files inside the hub unless `--allow-any-file` waives it). `autoStart: true` launches the tool and waits up to 90 s for its port before sending. |
 | `belt_ensure_up` | **`id`**, `timeoutMs` (default 60 000, clamped to ≤ 600 000) | Start the tool if down and poll until its port/health answers. A live-but-recycled pid doesn't count as "up". The autonomy primitive — see below. |
 
 ### Wish routing (the diagram's "tool selection")
@@ -100,7 +104,7 @@ against the `TOOLS` array and the `lib.mjs` functions each handler calls.
 
 | Tool | Params | Behavior |
 |---|---|---|
-| `idea_add` | **`title`**, `notes`, `complexity` (`low`\|`med`\|`high`), `mvp`, `eta` | Capture an idea; `complexity` outside the enum is rejected, `mvp`/`eta`/`notes` are coerced to strings. |
+| `idea_add` | **`title`**, `notes`, `complexity` (`low`\|`med`\|`high`), `mvp`, `eta` | Capture an idea; `complexity` outside the enum is rejected. `mvp`/`eta`/`notes` go through `asText` (lib/validate): strings kept (4000-char cap), numbers/booleans stringified, **non-primitives dropped** — objects no longer persist as `"[object Object]"` into the stores. |
 | `idea_list` | — | All captured ideas. |
 | `idea_link` | **`id`**, **`tool`**, `action` (default `"use"`) | Attach an actionable step (tool + action) to an idea. An action starting with `/` is treated as a REST path at build time; anything else is a manual step the harness performs. |
 | `idea_status` | **`id`**, **`status`** | Set status; must be one of `new`, `noted`, `building`, `built`, `dropped` (typos rejected — a bad status strands the idea in the dashboard). |
@@ -111,7 +115,7 @@ against the `TOOLS` array and the `lib.mjs` functions each handler calls.
 
 | Tool | Params | Behavior |
 |---|---|---|
-| `remember` | **`text`**, `tool`, `kind` | Append to the shared memory log (`store/memory.jsonl`), tagged `by: "mcp"`; `tool`/`kind` (e.g. `learning`, `gotcha`, `decision`, `build-outcome`) make entries queryable. Mirrors to the P0 hub (`E:\P0\memory.json`) when E: is mounted; returns `{ ok, mirrored }`. |
+| `remember` | **`text`**, `tool`, `kind` | Append to the shared memory log (`store/memory.jsonl`), tagged `by: "mcp"` and `actor: "mcp"` (entries also carry `prev` — the SHA-256 audit chain, see [dashboard-and-data.md](dashboard-and-data.md)); `tool`/`kind` (e.g. `learning`, `gotcha`, `decision`, `build-outcome`) make entries queryable. Mirrors to the P0 hub (`E:\P0\memory.json`) when E: is mounted; returns `{ ok, mirrored }`. |
 | `memory_tail` | `n` (default 20) | Most recent memory entries (min 1; malformed lines survive as raw text). |
 | `output_save` | **`name`**, **`content`** (string) | Save a text artifact into `store/outputs/`. Names that escape the store or hit a Windows reserved device name are rejected. |
 | `output_list` | — | List saved outputs. |
@@ -247,8 +251,11 @@ newline-delimited JSON-RPC into the process:
   loaded, the tool reports it and stops; loading is the operator's job.
 - **`belt_call` body form differs from the CLI.** Over MCP the body must be a
   JSON object; the CLI's `"@file"` string form is rejected on purpose (it is a
-  local file-read primitive). Paths are paths, never full URLs — the call is
-  pinned to `127.0.0.1:<run.port>`.
+  local file-read primitive). Even on the CLI, `restCall` now confines `@file`
+  bodies to files inside the hub — a harness-driven call can't slurp arbitrary
+  local files into tool POSTs; `belt call --allow-any-file` waives that.
+  Paths are paths, never full URLs — the call is pinned to
+  `127.0.0.1:<run.port>`.
 - **Default-true flags invert on strings.** `verify` and `useLlm` stay true
   unless the value is exactly `false` or `"false"`; conversely `autoStart`,
   `dryRun`, `autoBuild`, `write` turn on only for `true`/`"true"`.

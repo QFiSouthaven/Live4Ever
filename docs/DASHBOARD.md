@@ -12,14 +12,20 @@ node serve.mjs
 
 Then open **http://127.0.0.1:4810** (set env `PORT` to use another port, e.g.
 `set PORT=5000 && node serve.mjs`). The server binds `127.0.0.1` only — it is
-not reachable from the network. Ctrl+C stops it; tools it started keep running
-(same as `belt start`).
+not reachable from the network, and loopback alone is not treated as
+authorization: at boot it writes a per-startup CSPRNG token to
+`store/dashboard.token` (gitignored) that gates every `/api/*` call — if that
+file is unwritable the server refuses to start rather than run ungated. Ctrl+C
+stops it; tools it started keep running (same as `belt start`).
 
 ## The page
 
 Single self-contained HTML file (inline CSS/JS, no CDNs), dark by default with
 a light mode via `prefers-color-scheme`. Auto-refreshes every 5 s by polling
-`/api/state` (paused while the tab is hidden). Shows:
+`/api/state` (paused while the tab is hidden). The page embeds the boot token
+and sends it on every fetch; if serve restarts (tokens are per-startup) the
+401 is surfaced as a red "dashboard restarted — reload the page (F5)" banner
+instead of a silent failure. Shows:
 
 - **Header** — "start all" / "stop all" buttons beside the updated stamp; they
   POST `/api/start-all` / `/api/stop-all`, toast a summary ("started 5,
@@ -41,10 +47,15 @@ a light mode via `prefers-color-scheme`. Auto-refreshes every 5 s by polling
 
 ## JSON API
 
-All POST endpoints take a JSON body (`Content-Type: application/json`, max
-64 KB) and return JSON. POSTs without that Content-Type are rejected with 415
-(CSRF guard, see Notes). Errors come back as `{"ok": false, "message": "…"}`
-with a 4xx status.
+Every `/api/*` call — `GET /api/state` included — must send the
+`x-belt-token` header matching `store/dashboard.token` (401 on
+missing/stale token, e.g. an old tab after a serve restart); a foreign
+`Host`/`Origin` gets 403 (DNS-rebinding guard). All POST endpoints take a
+JSON body (`Content-Type: application/json`, max 64 KB) and return JSON.
+POSTs without that Content-Type are rejected with 415 (CSRF guard, see
+Notes). Errors come back as `{"ok": false, "message": "…"}` with a 4xx
+status; unexpected 5xx bodies stay generic (`"internal error — see the
+serve console"`) — details only in the server log.
 
 | Method | Path                | Body                                        | Result |
 |--------|---------------------|---------------------------------------------|--------|
@@ -56,24 +67,27 @@ with a 4xx status.
 | POST   | `/api/idea`         | `{title, complexity?, mvp?, eta?}`          | `201 {ok, idea}` |
 | POST   | `/api/idea-status`  | `{id, status}`                              | `{ok, idea}` (404 if no such idea) |
 | POST   | `/api/idea-build`   | `{id, dryRun?, verify?}`                    | `200 {ok:true, started:true}` immediately — the build runs in the background; `verify` defaults true (compile-verify after build); both also accept the strings `"true"`/`"false"` (400 unknown id / already built, 409 build in flight) |
-| POST   | `/api/do`           | `{wish, dryRun?}`                           | `{ok, action, routed, hint?, ideaId?}` — wish → route → idea/manual hint; LLM routing can take ~10 s |
-| POST   | `/api/remember`     | `{text}`                                    | `{ok, mirrored}` (logged to memory as `by: "dashboard"`) |
+| POST   | `/api/do`           | `{wish, dryRun?}`                           | `{ok, action, routed, hint?, ideaId?}` — wish → route → idea/manual hint; LLM routing can take ~10 s; single-flight — a concurrent POST gets 409 while one is running |
+| POST   | `/api/remember`     | `{text}`                                    | `{ok, mirrored}` (logged to memory as `by: "dashboard"`, `actor: "dashboard"`) |
 
 Anything else is 404/405 JSON.
 
 ### Examples
 
+Every call needs `-H "x-belt-token: <token>"` — substitute the contents of
+`store\dashboard.token` (per-startup; re-read after a serve restart):
+
 ```
-curl http://127.0.0.1:4810/api/state
-curl -X POST http://127.0.0.1:4810/api/start -H "Content-Type: application/json" -d "{\"id\":\"round-robin\"}"
-curl -X POST http://127.0.0.1:4810/api/stop -H "Content-Type: application/json" -d "{\"id\":\"round-robin\"}"
-curl -X POST http://127.0.0.1:4810/api/start-all -H "Content-Type: application/json"
-curl -X POST http://127.0.0.1:4810/api/stop-all -H "Content-Type: application/json"
-curl -X POST http://127.0.0.1:4810/api/idea -H "Content-Type: application/json" -d "{\"title\":\"do the thing\",\"complexity\":\"low\",\"eta\":\"30m\"}"
-curl -X POST http://127.0.0.1:4810/api/idea-status -H "Content-Type: application/json" -d "{\"id\":\"idea-mxh17fbp\",\"status\":\"built\"}"
-curl -X POST http://127.0.0.1:4810/api/idea-build -H "Content-Type: application/json" -d "{\"id\":\"idea-mxh17fbp\"}"
-curl -X POST http://127.0.0.1:4810/api/idea-build -H "Content-Type: application/json" -d "{\"id\":\"idea-mxh17fbp\",\"dryRun\":true}"
-curl -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/json" -d "{\"text\":\"dashboard smoke test\"}"
+curl http://127.0.0.1:4810/api/state -H "x-belt-token: <token>"
+curl -X POST http://127.0.0.1:4810/api/start -H "Content-Type: application/json" -H "x-belt-token: <token>" -d "{\"id\":\"round-robin\"}"
+curl -X POST http://127.0.0.1:4810/api/stop -H "Content-Type: application/json" -H "x-belt-token: <token>" -d "{\"id\":\"round-robin\"}"
+curl -X POST http://127.0.0.1:4810/api/start-all -H "Content-Type: application/json" -H "x-belt-token: <token>"
+curl -X POST http://127.0.0.1:4810/api/stop-all -H "Content-Type: application/json" -H "x-belt-token: <token>"
+curl -X POST http://127.0.0.1:4810/api/idea -H "Content-Type: application/json" -H "x-belt-token: <token>" -d "{\"title\":\"do the thing\",\"complexity\":\"low\",\"eta\":\"30m\"}"
+curl -X POST http://127.0.0.1:4810/api/idea-status -H "Content-Type: application/json" -H "x-belt-token: <token>" -d "{\"id\":\"idea-mxh17fbp\",\"status\":\"built\"}"
+curl -X POST http://127.0.0.1:4810/api/idea-build -H "Content-Type: application/json" -H "x-belt-token: <token>" -d "{\"id\":\"idea-mxh17fbp\"}"
+curl -X POST http://127.0.0.1:4810/api/idea-build -H "Content-Type: application/json" -H "x-belt-token: <token>" -d "{\"id\":\"idea-mxh17fbp\",\"dryRun\":true}"
+curl -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/json" -H "x-belt-token: <token>" -d "{\"text\":\"dashboard smoke test\"}"
 ```
 
 ## Notes
@@ -97,9 +111,21 @@ curl -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/js
   logged to the server console, not the response. Pass `"dryRun": true` to
   have `buildIdea` return the payload without touching the builder (test
   mode).
-- The page escapes all dynamic text. There is no auth, but every POST must
-  send `Content-Type: application/json` (415 otherwise): loopback alone does
-  not stop a hostile page from form-POSTing start/stop/build/remember
-  cross-origin — a plain form POST is a CORS "simple request" and needs no
-  preflight. Requiring the JSON content-type forces a preflight a foreign
-  origin cannot forge.
+- The page escapes all dynamic text. Auth is the per-startup token: every
+  `/api/*` call (GET included) must send `x-belt-token` matching
+  `store/dashboard.token` (401 otherwise — the page shows a reload banner
+  when its embedded token goes stale). Gate order: Host allowlist → Origin
+  allowlist (when present) → token → content-type; a foreign Host/Origin is
+  403 (DNS-rebinding guard). Loopback alone is not an authorization boundary:
+  any local process can reach :4810, and idea→build reaches `npm install`.
+- Every POST must also send `Content-Type: application/json` (415 otherwise):
+  a hostile page could otherwise form-POST start/stop/build/remember
+  cross-origin — a plain form POST is a CORS "simple request" needing no
+  preflight. The JSON content-type forces a preflight a foreign origin
+  cannot forge.
+- The page's inline script runs under a **per-startup CSP nonce**
+  (`script-src 'nonce-…'`, no `unsafe-inline` for scripts; inline styles are
+  accepted). Unexpected server errors answer a generic
+  `"internal error — see the serve console"` — internals stay in the log.
+- `/api/do` is single-flight (process-local): while a wish is routing, a
+  second POST gets 409. CLI and MCP calls bypass this guard.

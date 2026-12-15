@@ -26,20 +26,33 @@ not loaded, report it and stop. Check what is up with `belt status`.
 
 ## How the belt runs a tool
 
-`belt start <id>` spawns the manifest's `run.cmd` in a detached shell with `cwd`
-set to the manifest `path`, appending stdout/stderr to `store/logs/<id>.log`
-(`belt logs <id>` tails it) and recording the pid in `store/runtime.json`. A port
-already open, or a tracked live pid whose command line still matches, prevents a
-double spawn; `belt stop` verifies the kill landed and never kills a recycled pid.
-`belt open <id>` starts the tool if needed and waits up to 60 s for its port
-before opening the browser. `belt test <id>` runs the manifest `test.cmd` in the
-tool's directory (killed after 10 min if it hangs).
+`belt start <id>` spawns the manifest's `run.argv` **without a shell**
+(`shell: false`) in a detached process with `cwd` set to the manifest `path` and
+`run.env` merged over the environment, appending stdout/stderr to
+`store/logs/<id>.log` (`belt logs <id>` tails it) and recording the pid (plus
+`argv` and `cwd`) in `store/runtime.json`. A bare `run.cmd` string is **refused**
+— nothing gets handed to `cmd.exe` unless the manifest opts in with
+`"shell": true` (a legacy escape hatch; `belt doctor` warns on both shapes).
+argv[0] containing a separator resolves against the tool cwd, and `.cmd`/`.bat`
+shims are wrapped in `cmd.exe /c` at spawn time (Node can't spawn them directly).
+A port already open, or a tracked live pid whose command line still matches,
+prevents a double spawn. `belt stop` verifies the kill landed and never kills a
+recycled pid: the recorded command line is probed against the live process — a
+mismatch clears the record without killing, and an unprobeable pid (CIM probe
+unavailable) **fails closed** and refuses until you vouch for it with `--force`.
+`belt open <id>` starts the tool if needed and waits up to 60 s for its port,
+then validates the URL is http(s) and hands it to `explorer.exe` directly (no
+shell). `belt test <id>` runs the manifest `test.argv` the same shell-less way
+in the tool's directory (`test.cmd` runs only behind `test.shell:true`; killed
+after 10 min if it hangs).
 
 `belt call <id> METHOD /path [body]` (and `restCall` in `lib.mjs`) always talks to
 `http://127.0.0.1:<run.port>` — full URLs are rejected, the body must be valid
 JSON (or `@file.json`), and `--start` auto-starts the tool and waits for the port
-(`ensureUp`). Health checks are a TCP probe of `run.port`; the manifest `health`
-URL is the human-verifiable endpoint behind it.
+(`ensureUp`). `@file` bodies are confined to files inside the hub — a path
+outside it is refused unless you pass `--allow-any-file` (CLI only; MCP rejects
+`@file` outright). Health checks are a TCP probe of `run.port`; the manifest
+`health` URL is the human-verifiable endpoint behind it.
 
 > **Git Bash note:** `belt call <id> GET /api/health` paths get MSYS-mangled —
 > prefix with `MSYS_NO_PATHCONV=1` (PowerShell/cmd are fine).
@@ -62,6 +75,7 @@ share a frozen `/api/activity` wire format.
 | Port | 8765 |
 | Kind | service |
 | Health | `http://127.0.0.1:8765/api/health` |
+| Run | `.venv\Scripts\enhancer.exe ui` |
 | Test | `belt test prompt-enhancer` → `.venv\Scripts\pytest.exe -q` |
 | Open | `http://127.0.0.1:8765` |
 
@@ -97,6 +111,7 @@ agent ("Charlie") that summarizes the finished transcript into a sandboxed
 | Port | 8766 |
 | Kind | service |
 | Health | `http://127.0.0.1:8766/api/health` |
+| Run | `.venv\Scripts\python.exe app.py` |
 | Test | `belt test round-robin` → `.venv\Scripts\pytest.exe -q` |
 | Open | `http://127.0.0.1:8766` |
 
@@ -128,6 +143,7 @@ with all stages publishing events to a SQLite message board that peer products
 | Port | 8767 |
 | Kind | service |
 | Health | `http://127.0.0.1:8767/api/health` |
+| Run | `.venv\Scripts\python.exe app.py` |
 | Test | `belt test apl-development` → `.venv\Scripts\pytest.exe -q` |
 | Open | `http://127.0.0.1:8767` |
 
@@ -160,7 +176,8 @@ IndexedDB; the dev server proxies `/v1` → LM Studio `:1234` and `/api` → Oll
 | Port | 3000 |
 | Kind | web-app |
 | Health | `http://localhost:3000` (root page — no API health endpoint) |
-| Test | `belt test aether-shunt` → `npm run test:run` (55 tests) |
+| Run | `cmd.exe /c npm.cmd run dev` |
+| Test | `belt test aether-shunt` → `cmd.exe /c npm.cmd run test:run` (55 tests) |
 | Open | `http://localhost:3000` |
 
 **Using it through the belt**
@@ -192,7 +209,8 @@ keeps running headless. Token-authed, loopback-only.
 | Port | 4805 |
 | Kind | service |
 | Health | `http://127.0.0.1:4805` (`GET /bridge/health` is tokenless liveness) |
-| Test | `belt test aether-bridge` → `npx vitest run bridge/initiative-core.test.js` |
+| Run | `cmd.exe /c bridge\start-bridge.bat` |
+| Test | `belt test aether-bridge` → `cmd.exe /c npx.cmd vitest run bridge/initiative-core.test.js` |
 | Open | — (daemon; no UI) |
 
 **Using it through the belt**
@@ -223,7 +241,8 @@ only (LM Studio `:1234` / Ollama `:11434`, zero-config auto-detect, no cloud key
 | Port | 3210 — **FROZEN** |
 | Kind | service |
 | Health | `http://127.0.0.1:3210/api/health` |
-| Test | `belt test drive-app-builder` → `npm run harness` (~26 specimens, never binds 3210) |
+| Run | `cmd.exe /c npx.cmd tsx server.ts` (manifest `run.env` pins `PORT=3210`) |
+| Test | `belt test drive-app-builder` → `cmd.exe /c npm.cmd run harness` (~26 specimens, never binds 3210) |
 | Open | `http://localhost:3210` |
 
 **Using it through the belt**
@@ -258,6 +277,7 @@ belt bridges its verdicts into the hub.
 | Port | 4820 |
 | Kind | memory |
 | Health | `http://127.0.0.1:4820/health` |
+| Run | `node E:\P0\memory-api.js` |
 | Test | — (no `test` command in the manifest) |
 | Open | `http://127.0.0.1:4820/health` |
 
@@ -291,7 +311,8 @@ Tkinter GUI), and App6 client-finder lead pipeline.
 | Port | — (no port: GUI/agent suite, not a service) |
 | Kind | suite |
 | Health | — (manifest `health` is null) |
-| Test | `belt test foundry-player` → `run.bat --selftest` |
+| Run | `cmd.exe /c C:\Dev\Claude\BACKUP'\Player-big update\player\run.bat --gui` |
+| Test | `belt test foundry-player` → same `run.bat` with `--selftest` |
 | Open | — (`belt start foundry-player` launches `run.bat --gui`, a Tkinter window) |
 
 **Using it through the belt**

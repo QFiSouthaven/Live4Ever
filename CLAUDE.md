@@ -10,51 +10,73 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
 
 ## The belt
 
-- `belt.mjs` / `belt.cmd` — CLI: `list | info | start <id|--all> | stop <id|--all> |
-  status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start]
+- `belt.mjs` / `belt.cmd` — CLI: `list | info | start <id|--all> | stop <id|--all> [--force] |
+  status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start] [--allow-any-file]
   [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to ~2 min for the port) | watch [secs] |
   backup | report | serve | test [<id|--all>] | json` (test with an id runs that
   tool's own suite, killed after 10 min if hung; backup nudges you to prune once
-  `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `doctor` counts an open port
-  as an issue, so it exits 1 while tools are running; `route` is the
+  `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `call` `@file` bodies are confined to the hub unless `--allow-any-file`; `doctor` counts an open port
+  as an issue (exits 1 while tools are running), verifies the memory audit
+  chain, and prints active `L4E_*` seams; `route` is the
   wish→tool router (LLM-assisted pick, lexical fallback); `do "wish"` is the one-shot
   wish→route→act path (app-builder wish → idea + detached verified build; other picks
   return a ready `belt call` hint).
-  `idea add|list|next|build [--dry-run|--async] [--no-verify]|show|link|status|export|import` —
+  `idea add|list|next|build [--dry-run|--async] [--no-verify]|show|link|status|export|import [--trust]` —
   `build` executes the idea: linkedActions (REST-path actions POSTed with the prompt,
-  tools auto-started) or the drive-app-builder default. Builder builds are
+  tools auto-started) or the drive-app-builder default. `import` STRIPS linkedActions
+  unless `--trust` (which then drops actions naming unknown tools) — imported idea
+  data is untrusted. Builder builds are
   compile-verified by default (export-app + verify-build job; "built" requires the
   verify not to fail — a file-less build has nothing to verify and also lands
   "built"; `--no-verify` trusts the builder's word).
   `remember "text" [--tool id] [--kind label]`, `memory [n] [--grep t] [--tool id]`
   (entries carry `tool`/`kind` tags; buildIdea auto-logs build outcomes), `output save|list|copy`,
   `add <path>` (draft manifest). `list/status --json` for machine use.
-- `lib.mjs` — shared core (import it for scripting: `loadTools`, `restCall`,
-  `ensureUp`, `routeWish`, `doWish` (wish→route→idea/act), `llmChat` (LM Studio→Ollama fallback + model ladder),
-  `ideaNext`, `buildIdea`, `verifyBuilderBuild` (export+compile-verify a builder
-app), `toolLogPath`, `tailLog`, …)
+- `lib.mjs` — façade re-exporting the split core `lib/` (import `./lib.mjs` for
+  scripting either way): `lib/paths` (dirs + `L4E_*` seams), `lib/validate`
+  (shared input guards — idea enums, bool coercion, text caps — used identically
+  by CLI/serve/MCP), `lib/store` (atomic JSON + the mkdir lock), `lib/tools`
+  (lifecycle: argv spawns, fail-closed kill, doctor), `lib/net` (loopback-pinned
+  `restCall`), `lib/llm`, `lib/routing`, `lib/ideas`, `lib/wish`, `lib/memory`
+  (`remember` + the SHA-256 audit chain + `verifyMemoryChain`). Public API
+  unchanged: `loadTools`, `restCall`, `ensureUp`, `routeWish`, `doWish`,
+  `llmChat`, `ideaNext`, `buildIdea`, `verifyBuilderBuild`, `toolLogPath`, `tailLog`, …
 - `mcp/belt-mcp.mjs` — MCP server (stdio). Registered in `.mcp.json` here, and in
   Aether Shunt's `bridge/mcp-servers.json`. 23 tools incl. `belt_route`/`belt_do` (wish→tool
   selection), `belt_ensure_up` (start+wait-for-port), `belt_call` (REST to any tool
-  by id, `autoStart` supported), `belt_llm`, `belt_logs`, `idea_next`, `idea_build`,
-  `belt_add`.
-- `tools/*.tool.json` — one manifest per tool: `id`, `path`, `run.cmd`/`run.port`/
-  `run.open`, `health` URL, `capabilities[]`, `requires`, `test.cmd` (what
-  `belt test <id>` runs), `status`, `notes` (gotchas — read them). Add a tool by
+  by id, `autoStart` supported; rejects the CLI-only `@file` body form), `belt_stop`
+  (`force` param for the fail-closed kill), `belt_llm`, `belt_logs`, `idea_next`,
+  `idea_build`, `belt_add`.
+- `tools/*.tool.json` — one manifest per tool: `id`, `path`, `run.argv` +
+  `run.env`/`run.port`/`run.open`, `health` URL, `capabilities[]`, `requires`,
+  `test.argv` (what `belt test <id>` runs), `status`, `notes` (gotchas — read
+  them). Spawning is argv-native (`shell:false`, never a cmd.exe string); a
+  manifest with only `run.cmd` is REFUSED at start unless it sets explicit
+  `"shell": true` (doctor warns about both). npm/npx need the `.cmd` shims
+  wrapped: `["cmd.exe","/c","npm.cmd",…]`. Add a tool by
   dropping a new manifest, or draft one by scanning a project: `belt add <path>
   [--write]` (read-only scan until `--write`, never overwrites).
 - `store/` — `ideas.json` (creative-idea pipeline: complexity/mvp/eta + linked
   actions; a transient `ideas.json.lock/` dir appears during writes — cross-process
-  lock, stolen after 5s, not corruption), `memory.jsonl` (shared memory log; mirrored to `E:\P0\memory.json`
+  lock, stolen after ~10s, not corruption), `memory.jsonl` (shared memory log,
+  **SHA-256 audit-chained**: each entry carries `prev` = hash of the previous
+  line + an `actor` tag (cli/mcp/dashboard/auto); legacy unchained lines are a
+  legal prefix, `belt doctor` verifies the chain — never hand-edit this file;
+  mirrored to `E:\P0\memory.json`
   only when that file exists with an `activityLog` array — E: absent or file
-  missing → silently skipped, `mirrored:false`), `outputs/` (saved artifacts), `runtime.json` (pids, written under a transient `runtime.json.lock/` cross-process lock like ideas.json;
+  missing → silently skipped, `mirrored:false`; security events (tool-start/kill/
+  build-dispatch/do-dispatch) skip the mirror by design), `outputs/` (saved artifacts), `dashboard.token` (per-startup API token written by serve, gitignored), `runtime.json` (pids + argv/cwd, written under a transient `runtime.json.lock/` cross-process lock like ideas.json;
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
   `logs/` (captured stdout/stderr of belt-started tools).
 - `serve.mjs` — web dashboard on :4810 (`node serve.mjs`). JSON API:
   `GET /api/state`; `POST /api/start|stop|start-all|stop-all|idea|idea-status|
   idea-build|remember`, plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
-  live wish box).
+  live wish box; single-flight — concurrent wishes get 409). Every `/api/*` call
+  (GET too) is gated: Host allowlist → Origin allowlist → `x-belt-token` header
+  matching `store/dashboard.token` (per-startup CSPRNG; stale tabs 401 → reload);
+  foreign Host/Origin → 403; POSTs need `application/json` (415). The page's
+  inline script runs under a per-startup CSP nonce.
 - `scripts/belt-add.mjs` — the manifest generator behind `belt add` (spawned by the
   CLI and MCP `belt_add`); read-only against the scanned project until `--write`.
 - `scripts/services-toml.mjs` — belt → APL service-discovery sync
@@ -68,7 +90,8 @@ app), `toolLogPath`, `tailLog`, …)
 - `.claude/commands/` — `/belt`, `/belt-start`, `/belt-idea`, `/belt-next`,
   `/belt-remember` slash commands.
 - `docs/e2e/` — full reference set (start here for depth): `cli-reference.md`
-  (every command/flag), `core-internals.md` (lib.mjs flows), `mcp-integration.md`
+  (every command/flag), `core-internals.md` (lib/* flows + accepted security
+  residuals), `mcp-integration.md`
   (all 23 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
   (HTTP API + store formats), `runbook.md` (ops/troubleshooting).
 
@@ -113,7 +136,9 @@ app), `toolLogPath`, `tailLog`, …)
 7. From Git Bash, `belt call <id> GET /path` paths get MSYS-mangled — prefix
    with `MSYS_NO_PATHCONV=1` (PowerShell/cmd are fine).
 8. `belt stop` verifies the kill landed and never kills a recycled pid (live
-   process command line is checked against the record). Flags accept the
+   process command line is checked against the record). The kill path fails
+   closed: if the probe can't verify the pid, stop refuses ("kill blind") —
+   verify the pid yourself, then `belt stop <id> --force`. Flags accept the
    `--flag=value` form on parseFlags commands (`idea add --mvp=a=b` keeps
    everything after the first `=`); remember/memory/doctor accept the `=` form
    on their own flags too (`belt remember x --tool=y`).
@@ -121,5 +146,6 @@ app), `toolLogPath`, `tailLog`, …)
    stores, and P0 mirror (test seams) — if set in your environment the belt
    reads/writes those dirs, not the hub defaults (warns once at import).
    `L4E_BACKUP_DIR` redirects `belt backup`'s output root; `L4E_LMSTUDIO_BASE`/
-   `L4E_OLLAMA_BASE` redirect the LLM backends (these three do NOT trigger the
-   import warning).
+   `L4E_OLLAMA_BASE` redirect the LLM backends; `L4E_LOCK_STALE_MS` sets the
+   store-lock stale window == waiter budget (default 10000 ms) (these do NOT
+   trigger the import warning).
