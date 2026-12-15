@@ -14,7 +14,7 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start] [--allow-any-file]
   [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to ~2 min for the port) | watch [secs] |
   backup | report | serve | test [<id|--all>] | orchestrate <plan|run|status|collect> [--queue f] [--jobs N] [--dry-run] [--run id] |
-  backends <list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>> | json` (test with an id runs that
+  backends <list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>|scan [--subnet=..] [--ports=a,b] [--approve]> | json` (test with an id runs that
   tool's own suite, killed after 10 min if hung; backup nudges you to prune once
   `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `call` `@file` bodies are confined to the hub unless `--allow-any-file`; `doctor` counts an open port
   as an issue (exits 1 while tools are running), verifies the memory audit
@@ -28,7 +28,10 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   servers register via `POST /connect/backend` (serve) carrying the registration key
   (`belt backends key`); every path probes `GET <base>/v1/models` before storing, and nothing
   joins the llmChat ladder until the operator approves it (`pending` until then; approved run
-  between LM Studio and Ollama with a probed-model guard).
+  between LM Studio and Ollama with a probed-model guard). `backends scan` is the auto-config:
+  read-only LAN sweep of private /24s (SCAN_PORTS; `--subnet`/`--ports`/`--approve`, auto-approve
+  hard-limited to private space) — the dashboard main page mirrors it as a registry panel +
+  "scan LAN" button (`POST /api/backends-scan`, single-flight).
   `idea add|list|next|build [--dry-run|--async] [--no-verify]|show|link|status|export|import [--trust]` —
   `build` executes the idea: linkedActions (REST-path actions POSTed with the prompt,
   tools auto-started) or the drive-app-builder default. `import` STRIPS linkedActions
@@ -84,7 +87,7 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
   `logs/` (captured stdout/stderr of belt-started tools).
 - `serve.mjs` — web dashboard on :4810 (`node serve.mjs`). JSON API:
   `GET /api/state`; `POST /api/start|stop|start-all|stop-all|idea|idea-status|
-  idea-build|remember|logic-wish|backends-approve|backends-disable|backends-remove`,
+  idea-build|remember|logic-wish|backends-approve|backends-disable|backends-remove|backends-scan`,
   plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
   live wish box; single-flight — concurrent wishes get 409) and `GET /api/backends`
   (registry listing, keys redacted). Every `/api/*` call

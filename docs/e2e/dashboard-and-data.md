@@ -51,7 +51,7 @@ Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
   sees the 401. For the visual tour see [../DASHBOARD.md](../DASHBOARD.md) —
   this document covers the API contract.
 - **The Logic page** (`GET /logic`) is a second inline template (`LOGIC_PAGE`,
-  serve.mjs:745) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:388)
+  serve.mjs:825) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:401)
   with the same headers and the same embedded token/nonce. It is the first face
   of the Logic layer — see [`GET /logic`](#get-logic--the-neon-bar-page) below.
 - **Security headers on `/` and `/logic`**: `X-Frame-Options: DENY` +
@@ -110,6 +110,7 @@ allowlisted Host/Origin (403) — the S1 gate runs before routing.
 | POST | `/api/logic-wish` | `{wish}` | `200` progression contract (below) — can take a while (LLM passes) | `400` missing/blank wish; `409` another `/api/logic-wish` already running (single-flight) |
 | GET | `/api/backends` | — | `200 {ok:true, backends:[…]}` — registry listing, remote keys redacted | `401`/`403` |
 | POST | `/api/backends-approve` / `-disable` / `-remove` | `{id}` | `200 {ok:true, backend}` (redacted) | `400` missing id; `404` no such backend |
+| POST | `/api/backends-scan` | `{approve?}` | `200 {ok:true, scanned, found, results:[…]}` — LAN sweep for OpenAI-compatible servers (private space only; `approve:true` auto-admits new private hits) | `409` a scan is already running (single-flight) |
 
 **`POST /connect/backend` — the halogen connection point (pre-gate).** This is
 the one API route NOT under the S1 gate (`serve.mjs:362`): remote LLM servers
@@ -221,8 +222,8 @@ Notes:
 ### `GET /logic` — the neon-bar page
 
 The first face of the Logic layer: a second inline template (`LOGIC_PAGE`,
-serve.mjs:745) served by the same dispatch and the same header set as `/`
-(`HTML_HEADERS`, serve.mjs:334) — `text/html`, `Cache-Control: no-store`,
+serve.mjs:825) served by the same dispatch and the same header set as `/`
+(`HTML_HEADERS`, serve.mjs:347) — `text/html`, `Cache-Control: no-store`,
 `X-Frame-Options: DENY`, and the nonce CSP. Like `/` it is **not** token-gated
 (a browser navigates to it; the token gate covers `/api/*` only), but the Host
 and Origin gates still run first (foreign `Host` → `403`), and its inline
@@ -553,7 +554,8 @@ Populated shape (one key per running tool):
 
 Both **gitignored**. `backends.json` is the external-LLM registry
 (`{backends:[{id, name, baseUrl, key?, models[], state, addedAt, approvedAt?,
-lastProbe}]}` with `state` ∈ `pending|approved|disabled`); a registered server's
+lastProbe, source?}]}` with `state` ∈ `pending|approved|disabled` and
+`source:"scan"` on LAN-discovered entries); a registered server's
 bearer token sits in `key`, which is why the file never enters git and why every
 listing that leaves the process runs it through `redactBackend`. Writes go
 through the store lock (`backends.json.lock/`, same pattern as ideas).

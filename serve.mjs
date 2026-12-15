@@ -31,7 +31,7 @@ import {
   startTool, stopTool, startAll, stopAll, doctorAll, addIdea, setIdeaStatus, remember, buildIdea, doWish, nowIso, findTool, runWishProgression,
   runtime, pidAlive, STORE,
   IDEA_STATUSES, isIdeaStatus, isIdeaComplexity, asBool, notFalse, nonEmptyStr, asText,
-  loadBackends, redactBackend, registerBackend, approveBackend, disableBackend, removeBackend, checkRegistrationKey,
+  loadBackends, redactBackend, registerBackend, approveBackend, disableBackend, removeBackend, checkRegistrationKey, scanNetwork,
 } from "./lib.mjs";
 
 const HOST = "127.0.0.1";
@@ -100,6 +100,7 @@ function buildState() {
     return {
       generatedAt: nowIso(),
       backends: status.backends,
+      registry: loadBackends().backends.map(redactBackend),
       tools,
       doctor: doctorView,
       // build.response holds every generated file's full content (megabytes
@@ -130,7 +131,9 @@ const bad = (message) => ({ status: 400, body: { ok: false, message } });
 let doInflight = false, logicWishInflight = false; // separate guards: different work, must not block each other (two progressions would interleave writes to one step graph)
 const POST_ROUTES = new Set(["/api/start", "/api/stop", "/api/start-all", "/api/stop-all",
   "/api/idea", "/api/idea-status", "/api/idea-build", "/api/do", "/api/remember", "/api/logic-wish",
-  "/api/backends-approve", "/api/backends-disable", "/api/backends-remove"]);
+  "/api/backends-approve", "/api/backends-disable", "/api/backends-remove", "/api/backends-scan"]);
+// LAN auto-config sweep is a few seconds of probes — one at a time
+let scanInflight = false;
 // newlines in user strings would forge extra console lines (log injection)
 const log = (...a) => console.log(new Date().toISOString(), "-", ...a.map((x) => String(x).replace(/[\r\n]+/g, " ")));
 
@@ -283,6 +286,16 @@ async function handleApi(method, pathname, req) {
       } finally {
         doInflight = false; // finally-clear: a throwing doWish must not wedge the guard
       }
+    }
+    case "/api/backends-scan": {
+      if (scanInflight) return { status: 409, body: { ok: false, message: "a scan is already running" } };
+      scanInflight = true;
+      try {
+        const r = await scanNetwork({ approve: asBool(b.approve) });
+        if (!r.ok) return bad(r.message);
+        log(`POST /api/backends-scan -> scanned ${r.scanned}, found ${r.results.length}${b.approve ? " (auto-approve private)" : ""}`);
+        return { status: 200, body: { ok: true, scanned: r.scanned, found: r.results.length, results: r.results, message: `scanned ${r.scanned} endpoints, found ${r.results.length}` } };
+      } finally { scanInflight = false; }
     }
     case "/api/backends-approve":
     case "/api/backends-disable":
@@ -522,7 +535,11 @@ td.right,th.right{text-align:right}
 </header>
 <div id="err" class="banner hidden">lost contact with serve.mjs — retrying…</div>
 <main>
-  <section><h2>LLM backends</h2><div id="backends" class="chips"></div></section>
+  <section>
+    <h2>LLM backends <button class="btn small" data-act="be-scan" title="read-only sweep of the local network for OpenAI-compatible servers">scan LAN</button></h2>
+    <div id="backends" class="chips"></div>
+    <div id="registry"></div>
+  </section>
   <section><h2>Tools</h2><div id="tools" class="grid"></div></section>
   <section><h2>Doctor</h2><div id="doctor"></div></section>
   <section>
@@ -552,6 +569,7 @@ td.right,th.right{text-align:right}
 var REFRESH_MS = 5000;
 var els = {
   backends: document.getElementById('backends'),
+  registry: document.getElementById('registry'),
   tools: document.getElementById('tools'),
   doctor: document.getElementById('doctor'),
   ideas: document.getElementById('ideas'),
@@ -606,6 +624,23 @@ function renderTools(list){
       (t.detail ? '<div class="meta">' + esc(t.detail) + '</div>' : '') +
       '<div class="actions">' + btn + '</div></div>';
   }).join('');
+}
+function renderRegistry(list){
+  if (!list.length){ els.registry.innerHTML = '<div class="empty">no external backends — &quot;scan LAN&quot; finds local ones, remote servers register via POST /connect/backend</div>'; return; }
+  els.registry.innerHTML = '<table><thead><tr><th>Backend</th><th>State</th><th>URL</th><th>Models</th><th class="right"></th></tr></thead><tbody>' +
+    list.map(function(b){
+      var cls = b.state === 'approved' ? 'green' : (b.state === 'pending' ? 'amber' : '');
+      var act = b.state === 'pending'
+        ? '<button class="btn small" data-act="be-approve" data-id="' + esc(b.id) + '">approve</button>'
+        : (b.state === 'approved'
+          ? '<button class="btn small" data-act="be-disable" data-id="' + esc(b.id) + '">disable</button>'
+          : '<span class="muted">disabled</span>');
+      return '<tr><td>' + esc(b.name) + ' <span class="muted">' + esc(b.id) + '</span></td>' +
+        '<td><span class="pill ' + cls + '">' + esc(b.state) + '</span></td>' +
+        '<td class="meta">' + esc(b.baseUrl) + '</td>' +
+        '<td>' + ((b.models || []).length) + '</td>' +
+        '<td class="right">' + act + '</td></tr>';
+    }).join('') + '</tbody></table>';
 }
 function renderDoctor(list){
   if (!list.length){ els.doctor.innerHTML = '<span class="muted">doctor: no tools registered</span>'; return; }
@@ -674,6 +709,7 @@ function renderOutputs(list){
 }
 function render(s){
   renderBackends(s.backends || []);
+  renderRegistry(s.registry || []);
   renderTools(s.tools || []);
   renderDoctor(s.doctor || []);
   renderIdeas(s.ideas || []);
@@ -729,6 +765,15 @@ document.addEventListener('click', function(ev){
       else j.message = j.message || 'nothing matched this wish';
       return j;
     });
+  }
+  else if (act === 'be-scan') {
+    b.disabled = true; // a /24 sweep takes a few seconds of probes
+    p = post('/api/backends-scan', {}).then(function(j){ b.disabled = false; return j; },
+      function(e){ b.disabled = false; throw e; });
+  }
+  else if (act === 'be-approve' || act === 'be-disable') {
+    b.disabled = true;
+    p = post(act === 'be-approve' ? '/api/backends-approve' : '/api/backends-disable', { id: id });
   }
   else if (act === 'start-all' || act === 'stop-all') {
     var pair = [els.startAll, els.stopAll];

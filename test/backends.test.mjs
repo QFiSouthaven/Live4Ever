@@ -154,6 +154,51 @@ test("approve/disable/remove mutate state; probe refreshes model list", () => {
   assert.match(out.rId, /^halogen-/);
 });
 
+test("isPrivateHost: RFC1918 + loopback + Tailscale CGNAT only", () => {
+  const out = libRun("priv", `
+    const t = ["127.0.0.1","10.1.2.3","192.168.4.9","172.16.0.1","172.31.255.1","100.64.0.7","100.127.9.9","localhost"];
+    const f = ["8.8.8.8","172.15.0.1","172.32.0.1","100.63.0.1","100.128.0.1","169.254.1.1","halogen.lan",""];
+    console.log(JSON.stringify({ t: t.every(lib.isPrivateHost), f: f.every((x) => !lib.isPrivateHost(x)) }));
+  `);
+  assert.deepEqual(out, { t: true, f: true });
+});
+
+test("scan: finds fake server on loopback, pending by default, approved with approve:true", () => {
+  const plain = libRun("scan1", `
+    const r = await lib.scanNetwork({ subnets: ["127.0.0.1"], ports: [fake.address().port] });
+    console.log(JSON.stringify({
+      ok: r.ok, scanned: r.scanned, n: r.results.length,
+      state: r.results[0].state, source: r.results[0].source, url: r.results[0].baseUrl,
+      stored: lib.loadBackends().backends[0].state,
+    }));
+  `);
+  assert.equal(plain.ok, true);
+  assert.equal(plain.scanned, 1);
+  assert.equal(plain.n, 1);
+  assert.equal(plain.state, "pending");
+  assert.equal(plain.source, "scan");
+  assert.equal(plain.stored, "pending");
+  const auto = libRun("scan2", `
+    const r = await lib.scanNetwork({ subnets: ["127.0.0.1"], ports: [fake.address().port], approve: true });
+    console.log(JSON.stringify({ state: r.results[0].state, hasApprovedAt: !!r.results[0].approvedAt }));
+  `);
+  assert.deepEqual(auto, { state: "approved", hasApprovedAt: true });
+});
+
+test("scan refuses public targets and oversized sweeps", () => {
+  const out = libRun("scan3", `
+    const pub = await lib.scanNetwork({ subnets: ["8.8.8.0/24"] });
+    const pubIp = await lib.scanNetwork({ subnets: ["1.2.3.4"] });
+    const big = lib.expandTargets(["10.0.0.0/24", "10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24", "10.0.4.0/24"]);
+    const one = lib.expandTargets(["10.5.5.7"]);
+    console.log(JSON.stringify({
+      pubOk: pub.ok, pubMsg: /private/.test(pub.message),
+      pubIpOk: pubIp.ok, bigErr: /too large/.test(big.error || ""), oneHosts: one.hosts,
+    }));
+  `);
+  assert.deepEqual(out, { pubOk: false, pubMsg: true, pubIpOk: false, bigErr: true, oneHosts: ["10.5.5.7"] });
+});
+
 // ---- serve.mjs connection point (child serve + in-parent fake halogen) ----
 
 function fakeHalogen() {

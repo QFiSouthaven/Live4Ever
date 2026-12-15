@@ -30,7 +30,7 @@ How the belt finds and tracks tools (manifests, `store/runtime.json`, pid-identi
 | `belt output save\|list\|copy` | Manage saved artifacts in `store/outputs/` |
 | `belt add <path> [--id slug] [--port N] [--write]` | Draft a manifest for a new project |
 | `belt orchestrate plan\|run\|status\|collect [--queue f] [--jobs N] [--dry-run] [--run id]` | Queue-driven worker pool (headless `claude -p` workers) |
-| `belt backends list\|key\|register\|approve\|disable\|remove\|probe` | External LLM backend registry (the halogen connection point) |
+| `belt backends list\|key\|register\|approve\|disable\|remove\|probe\|scan` | External LLM backend registry (the halogen connection point) |
 | `belt serve` | Web dashboard on :4810 (foreground) |
 | `belt test [<id>\|--all]` | Belt self-test, one tool's suite, or all suites |
 | `belt report` | Markdown snapshot of everything → `store/outputs/` |
@@ -527,6 +527,8 @@ belt backends approve <id>   :: joins the llmChat ladder (logged to memory as ki
 belt backends disable <id>   :: out of the ladder, record kept
 belt backends remove <id>
 belt backends probe <id>     :: re-GET /v1/models, refresh the model list
+belt backends scan [--subnet=a.b.c.0/24 ...] [--ports=1234,11434] [--approve]
+                             :: LAN sweep for OpenAI-compatible servers (auto-config)
 ```
 
 Remote registration is `POST /connect/backend` on the dashboard server (see
@@ -538,6 +540,20 @@ server that doesn't answer `GET <base>/v1/models` is refused outright. New
 backends land `pending`; only `approved` ones join the ladder, between LM Studio
 and Ollama (`lib/llm.mjs:85`), with a model guard: an explicit model must appear
 in the probed list — the belt never asks a remote for a model it didn't advertise.
+
+**LAN auto-config** — `belt backends scan` sweeps the private network for
+OpenAI-compatible servers. With no `--subnet` it probes the /24 of every
+non-internal IPv4 interface (`localSubnets`) on `SCAN_PORTS`
+(`lib/backends.mjs:225` — 1234 LM Studio, 11434 Ollama, 8000, 8080); explicit
+`--subnet` flags (repeatable) take a bare IPv4 or a /24, private/Tailscale
+space only, capped at 1024 hosts (`expandTargets` at `lib/backends.mjs:210`).
+Probes are read-only `GET /v1/models`, chunked 128-wide with an 800 ms timeout.
+Each hit is upserted: new servers land `pending` tagged `source:"scan"`; an
+existing baseUrl just gets its model list refreshed and keeps whatever state
+the operator set. `--approve` auto-approves newly-found hits — hard-limited to
+private space (`isPrivateHost`), so a scan can never auto-admit a remote
+server. The dashboard's LLM backends panel runs the same sweep via
+`POST /api/backends-scan` (single-flight; 409 while one is running).
 
 ## belt serve
 

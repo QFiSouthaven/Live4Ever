@@ -30,7 +30,10 @@ instead of a silent failure. Shows:
 - **Header** — "start all" / "stop all" buttons beside the updated stamp; they
   POST `/api/start-all` / `/api/stop-all`, toast a summary ("started 5,
   skipped 2" / "stopped N"), then refresh.
-- **LLM backends** — LM Studio / Ollama up-or-down chips with probe detail.
+- **LLM backends** — LM Studio / Ollama up-or-down chips with probe detail, plus
+  the halogen **registry** table below them (state pill, baseUrl, model count,
+  approve/disable buttons) and a **scan LAN** button that runs
+  `POST /api/backends-scan` to auto-discover local OpenAI-compatible servers.
 - **Tools** — one card per registered tool (id, status, port, summary, health
   detail) with Start/Stop buttons wired to `belt`'s own start/stop logic.
 - **Doctor** — `belt doctor` checks per tool, kept quiet when healthy: one
@@ -59,7 +62,7 @@ serve console"`) — details only in the server log.
 
 | Method | Path                | Body                                        | Result |
 |--------|---------------------|---------------------------------------------|--------|
-| GET    | `/api/state`        | —                                           | `{generatedAt, backends, tools, doctor, ideas, memory, outputs}` |
+| GET    | `/api/state`        | —                                           | `{generatedAt, backends, registry, tools, doctor, ideas, memory, outputs}` |
 | POST   | `/api/start`        | `{id}`                                      | `{ok, message, pid?, open?, logPath?}` (400 if unknown/no run cmd) |
 | POST   | `/api/stop`         | `{id}`                                      | `{ok, message}` |
 | POST   | `/api/start-all`    | —                                           | `{ok:true, results:[{id, ok, message}]}` — starts every tool with a run cmd (per-tool results) |

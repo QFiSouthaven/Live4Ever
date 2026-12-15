@@ -511,7 +511,23 @@ const commands = {
       if (!r.ok) process.exitCode = 1;
       return;
     }
-    console.error("usage: belt backends list|key|register <name> <baseUrl> [key]|approve <id>|disable <id>|remove <id>|probe <id>");
+    if (sub === "scan") {
+      // auto-config: read-only LAN sweep for OpenAI-compatible endpoints.
+      // --approve auto-trusts ONLY private/Tailscale hits; everything else waits.
+      const subnets = args.filter((a) => a.startsWith("--subnet=")).map((a) => a.slice(9));
+      const portsArg = args.find((a) => a.startsWith("--ports="));
+      const ports = portsArg ? portsArg.slice(8).split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 65536) : undefined;
+      if (portsArg && !ports.length) { console.error("no valid ports in --ports="); process.exitCode = 1; return; }
+      const r = await lib.scanNetwork({ subnets, ports, approve: args.includes("--approve") });
+      if (!r.ok) { console.error(`scan refused: ${r.message}`); process.exitCode = 1; return; }
+      console.log(`scanned ${r.scanned} endpoints (${r.subnets.join(", ")}) — ${r.results.length} LLM server(s) found`);
+      for (const b of r.results)
+        console.log(`  ${b.updated ? "updated" : "new"} ${b.id}  [${b.state}]  ${b.baseUrl}  models=${(b.models || []).length}${b.state === "pending" ? "  (approve: belt backends approve " + b.id + ")" : ""}`);
+      if (r.results.some((b) => b.state === "pending"))
+        console.log("pending hits are inert until approved — approve is operator-only by design");
+      return;
+    }
+    console.error("usage: belt backends list|key|register <name> <baseUrl> [key]|approve <id>|disable <id>|remove <id>|probe <id>|scan [--subnet ip|cidr] [--ports a,b] [--approve]");
     process.exitCode = 1;
   },
   async test([id]) {
