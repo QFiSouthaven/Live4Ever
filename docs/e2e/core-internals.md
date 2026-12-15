@@ -1,8 +1,9 @@
 # Core internals (lib.mjs + lib/*)
 
-`lib.mjs` is a 31-line façade: `export *` over ten domain modules under `lib/`
-(`paths`, `validate`, `store`, `tools`, `net`, `llm`, `routing`, `ideas`, `wish`,
-`memory` — ~1500 lines total, zero dependencies). Every surface of the belt —
+`lib.mjs` is a 31-line façade: `export *` over twelve domain modules under
+`lib/` (`paths`, `validate`, `store`, `tools`, `net`, `llm`, `routing`, `ideas`,
+`wish`, `memory`, plus the `logic/` pair `graph` + `progression` — ~1950 lines
+total, zero dependencies). Every surface of the belt —
 the CLI (`belt.mjs`), the MCP server (`mcp/belt-mcp.mjs`), and the dashboard
 (`serve.mjs`) — still imports from `./lib.mjs`, so a `belt do` from a terminal,
 an `idea_build` from a harness, and a dashboard button click run byte-identical
@@ -414,8 +415,9 @@ runs the full generate + compile-verify inline and blocks for it.
 
 ## 6. Concurrency & stores
 
-Three JSON stores, three different consistency strategies — because they face
-different writers.
+Four JSON stores, three different consistency strategies — because they face
+different writers (`logic.json` joined `ideas.json` in the locked-RMW camp; see
+§10).
 
 ### Cross-process locks — `withFileLock` (lib/store.mjs:56-101)
 
@@ -423,10 +425,11 @@ Dashboard + CLI + MCP all read-modify-write the JSON stores, and a
 stale-snapshot write silently clobbers concurrent adds (the code comment
 records a verified 15/16 loss under parallel load). Verify-retry can't fix
 this: the clobberer's own write contains its own id, so its verify passes.
-Hence a real lock, shared by all three stores — `ideas.json.lock/` via
+Hence a real lock, shared by all four stores — `ideas.json.lock/` via
 `withIdeasLock` (lib/store.mjs:123), `runtime.json.lock/` via `withRuntimeLock`
-(lib/store.mjs:108), and `memory.jsonl.lock/` for the audit chain
-(lib/memory.mjs:35):
+(lib/store.mjs:108), `memory.jsonl.lock/` for the audit chain
+(lib/memory.mjs:35), and `logic.json.lock/` for the step-graph via
+`withLogicLock` (lib/logic/graph.mjs:95):
 
 ```
 withFileLock(lock, fn)
@@ -454,7 +457,8 @@ Those transient `*.lock/` directories are normal operation, not corruption.
 `addIdea`/`linkIdea`/`setIdeaStatus` each wrap their whole read-modify-write
 in `withIdeasLock`; `buildIdea`'s `saveIdea` wraps each incremental save (lib/ideas.mjs:171).
 `startTool`/`dropRuntimeRecord`/`pruneRuntime` wrap theirs in
-`withRuntimeLock`.
+`withRuntimeLock`, and `addWishProgression`/`setStepStatus` wrap theirs in
+`withLogicLock` (lib/logic/graph.mjs:168, 200).
 
 ### JSON read/write atomicity (lib/store.mjs:9-36)
 
@@ -541,7 +545,7 @@ so a hermetic test sets the env and spawns a child process — the real
 | env var | redirects | import warning? |
 |---|---|---|
 | `L4E_TOOLS_DIR` | tool registry dir (lib/paths.mjs:14) | **yes** (lib/paths.mjs:23-24) |
-| `L4E_STORE_DIR` | all stores: ideas/memory/runtime/logs/outputs + dashboard.token (`STORE` at lib/paths.mjs:15, token written by serve.mjs:49) | **yes** |
+| `L4E_STORE_DIR` | all stores: ideas/memory/runtime/logs/outputs/logic + dashboard.token (`STORE` at lib/paths.mjs:15, token written by serve.mjs:49; `LOGIC_FILE` at lib/paths.mjs:21) | **yes** |
 | `L4E_P0_MEMORY` | P0 mirror target instead of `E:\P0\memory.json` (lib/paths.mjs:32) | **yes** |
 | `L4E_BACKUP_DIR` | `belt backup` output root (lib/tools.mjs:429) | silent |
 | `L4E_LMSTUDIO_BASE` | `LMSTUDIO_BASE` + `BACKENDS` probe (lib/paths.mjs:27, 37) | silent |
@@ -577,6 +581,7 @@ through the façade by all of them:
 |---|---|
 | `IDEA_STATUSES` / `isIdeaStatus` (lib/validate.mjs:12, 15) | status ∈ new/noted/building/built/dropped; non-strings never match |
 | `IDEA_COMPLEXITIES` / `isIdeaComplexity` (lib/validate.mjs:13, 16) | complexity ∈ low/med/high |
+| `STEP_STATUSES` / `isStepStatus` (lib/validate.mjs:21, 22) | step status ∈ pending/done; `null` is checked separately by the caller because it means *invalidated*, not a state a step sits in (§10) |
 | `asBool(v, def)` (lib/validate.mjs:20-21) | `true`/`"true"`/`false`/`"false"` → bool; anything else → `def` |
 | `notFalse(v)` (lib/validate.mjs:23) | default-true flags (`verify`, `useLlm`): only an explicit false/"false" turns off |
 | `nonEmptyStr(v)` (lib/validate.mjs:26) | trimmed non-empty string or null — the "required arg" shape |
@@ -620,6 +625,109 @@ the server log only (serve.mjs:336-343).
 
 ---
 
+## 10. Logic layer — wish → step-graph (lib/logic/)
+
+§5 routes a wish to *one tool* and stops. The Logic layer is the other half of
+the vision diagram — forward progression: expand the same wish into an ordered
+step guide the **human** works through, where a machine step (a belt tool doing
+something) is just one kind of step. Two modules: `lib/logic/graph.mjs` is the
+store, `lib/logic/progression.mjs` is the loop that fills it.
+
+### The store — graph.mjs
+
+`store/logic.json` is `{wishes:[{id, wish, createdAt, updatedAt, stages, steps,
+transcript}]}` — the fourth locked JSON store, same mutex, same quarantine:
+
+| field | shape | who writes it |
+|---|---|---|
+| `stages` | `[{name, at, method, note}]` | one entry per progression stage (`envision` … `mending`) |
+| `steps` | `[{id, title, kind, status, tool?, action?, notes?}]` | `kind` ∈ `STEP_KINDS` (lib/logic/graph.mjs:37) = `human` \| `machine`; `status` ∈ `STEP_STATUSES` (lib/validate.mjs:21) **or `null`** |
+| `transcript` | `[{stage, prompt, response, at}]` | the verbatim LLM exchanges (and the route verdict) — the artifact a `dryRun` exists to produce |
+
+`status: null` is not a fourth enum member: it means *invalidated by a replan*
+(lib/validate.mjs:18-22), so the step stays visible and greyed instead of
+vanishing and breaking the numbering a human is reading from.
+
+- **loadLogic** (lib/logic/graph.mjs:56) — missing file is a first run;
+  present-but-mis-shaped is quarantined to `logic.json.corrupt-<ts>`
+  (lib/logic/graph.mjs:68) exactly like `loadIdeas`, and non-object wishes
+  inside the array are dropped loudly rather than crashing `.steps.find()`.
+- **withLogicLock** (lib/logic/graph.mjs:95) — `withFileLock(LOGIC_FILE +
+  ".lock")` (lib/store.mjs:56) with the store dir created first: `mkdir` of a
+  lock inside a missing parent fails `ENOENT`, which `withFileLock` reads as
+  "store unwritable — proceed unlocked", so without the pre-mkdir the *first*
+  write to a fresh store would run unlocked and warn (the `remember` idiom,
+  lib/memory.mjs:31).
+- **addWishProgression** (lib/logic/graph.mjs:165) — id is
+  `wish-<Date.now() base36>` with a `-2` suffix only on collision, and every
+  input list is normalized on the way in: `normalizeStep`
+  (lib/logic/graph.mjs:113) assigns unique step ids, defaults an unknown `kind`
+  to `human` (a step is never dropped for a bad kind — it lands on the safe side
+  of the human/machine split) and keeps null while defaulting junk statuses to
+  pending; lengths are capped (lib/logic/graph.mjs:41-47) because the store is
+  forever and one pathological LLM reply must not bloat it.
+- **setStepStatus** (lib/logic/graph.mjs:198) — `pending` \| `done` \| `null`;
+  returns the updated step, or `null` for an unknown wish, an unknown step **or
+  a status outside those three** (a typo'd enum must not strand a step in an
+  unrenderable state).
+- **listSteps** (lib/logic/graph.mjs:215) — `[]` for an unknown wish, never
+  undefined.
+- **saveLogic** (lib/logic/graph.mjs:106) — wholesale write under the lock, and
+  it *refuses* anything that isn't `{wishes:[...]}` rather than poisoning the
+  file for the next reader. Mutations go through the two helpers above so the
+  re-read-under-lock merge applies (the `saveIdea` idiom, lib/ideas.mjs:171-179)
+  — concurrent adds from dashboard + CLI + MCP all survive (test/logic.test.mjs
+  races four processes).
+
+### The loop — runWishProgression (lib/logic/progression.mjs:120)
+
+```
+runWishProgression(wish, {useLlm, dryRun})                       :120
+  ├─ envision   llmChat free-text framing of the wish            :134-141
+  ├─ route      routeWish, reused whole (lib/routing.mjs:40)     :144
+  ├─ step-plan  STRICT-JSON plan → parseSteps                    :152-168
+  │               system prompt demands ONE JSON object, the reply is
+  │               regex-scraped for `{…}`, parsed in try/catch, kinds checked
+  │               against STEP_KINDS — the routeWish idiom verbatim
+  ├─ review     prose critique of the plan                       :174-186
+  ├─ counter    adversarial: what would actually derail these    :176-186
+  ├─ mending    STRICT-JSON revision from the two sets of        :188-198
+  │               findings; an unusable reply keeps the old plan
+  ├─ addWishProgression → persisted record, wishId               :202
+  └─ remember(…, kind:"logic-outcome", mirror:false)             :205
+```
+
+Every stage appends a `stages` entry and a `transcript` entry; a refused backend
+logs its refusal text as that stage's response, so the transcript explains a
+fallback run instead of just being short.
+
+**It never throws.** The whole body is wrapped (lib/logic/progression.mjs:128,
+213-217) and every LLM stage has a deterministic floor, because the callers are
+the CLI, the dashboard and the MCP server — a stack trace is not a plan:
+
+| `method` | when the plan came from | plan content |
+|---|---|---|
+| `llm` | the strict-JSON step-plan parsed (mending may have revised it) | 2-12 steps, `MAX_PLAN_STEPS` (lib/logic/progression.mjs:46) |
+| `no-llm` | `useLlm:false` — no backend was contacted at all | `deterministicSteps` (lib/logic/progression.mjs:102): define "done", the lexically-routed tool as a machine step, do the next action |
+| `fallback` | an LLM was asked and could not answer usefully | `fallbackSteps` (lib/logic/progression.mjs:91): the single "run belt do … manually / operator proceeds by hand" step, plus a `message` |
+
+Two degradation details worth knowing: a dead backend is remembered for the rest
+of the run (`llmDown`, lib/logic/progression.mjs:133) — six sequential
+`llmChat` calls would each burn their own 90 s ladder
+(lib/llm.mjs:40), so after the first "no" the remaining LLM stages are skipped
+rather than re-asking; and `routeWish` is handed `useLlm && !llmDown`
+(lib/logic/progression.mjs:144) so the route stage falls to pure lexical
+scoring instead of a seventh doomed call.
+
+`dryRun` persists the progression — the transcript *is* the artifact — and
+executes nothing, which is also just what the loop does anyway: a machine step
+carries `tool`/`action` hints in `belt call` form and nothing here runs them.
+Execution stays with the caller, matching `doWish`'s dry-by-default posture (§5).
+The one-line audit entry uses `mirror:false` (lib/logic/progression.mjs:205) so a
+sleeping E: drive can never stall a planning run.
+
+---
+
 ## Reading order
 
 For a new contributor, in this order:
@@ -649,7 +757,10 @@ For a new contributor, in this order:
 10. **lib/memory.mjs** — `remember`/`verifyMemoryChain`/`memoryTail`/
     `saveOutput`: the audit chain and the small stores' rules (mirror
     best-effort, path containment, Windows device names).
-11. Then the callers: `belt.mjs` (CLI dispatch, detached builds),
+11. **lib/logic/graph.mjs** then **lib/logic/progression.mjs** — the step-graph
+    store (quarantine + locked merge, same rules as §4 and §6) and the
+    six-stage wish→plan loop that fills it; §10 walks the flow.
+12. Then the callers: `belt.mjs` (CLI dispatch, detached builds),
     `mcp/belt-mcp.mjs` (same functions, harness-shaped), `serve.mjs` (same
     functions, HTTP-shaped, plus the §9 gate), and `test/belt.test.mjs` for
     executable examples of every seam. Companion docs:
