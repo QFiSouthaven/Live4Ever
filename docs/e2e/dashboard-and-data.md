@@ -51,7 +51,7 @@ Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
   sees the 401. For the visual tour see [../DASHBOARD.md](../DASHBOARD.md) —
   this document covers the API contract.
 - **The Logic page** (`GET /logic`) is a second inline template (`LOGIC_PAGE`,
-  serve.mjs:825) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:401)
+  serve.mjs:825) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:409)
   with the same headers and the same embedded token/nonce. It is the first face
   of the Logic layer — see [`GET /logic`](#get-logic--the-neon-bar-page) below.
 - **Security headers on `/` and `/logic`**: `X-Frame-Options: DENY` +
@@ -77,18 +77,21 @@ Every response is JSON (`Cache-Control: no-store`). Errors use one envelope:
 | Missing or wrong `x-belt-token` header on any `/api/*` call (`GET /api/state` included) | `401` |
 | `Host` not allowlisted, or a present `Origin` not allowlisted (DNS-rebinding guard) | `403` |
 | Unknown `/api/*` path (checked **before** method, so `GET /api/typo` is 404, not 405) | `404` |
-| Known POST route called with a non-POST method | `405` |
+| Known route called with the wrong method | `405` (with an `Allow` header naming the right method) |
 | POST without `Content-Type: application/json` (CSRF guard — forces a CORS preflight a foreign origin cannot forge; a hostile page's form-POST would otherwise need no preflight) | `415` |
 | Body larger than **64 KB** (`MAX_BODY`) | `413` |
 | Body is not valid JSON | `400` |
 | Non-object JSON body (`null`, `5`, `"x"`) | treated as `{}` (empty body) |
 | Unhandled server error | `500` — body is generic (`"internal error — see the serve console"`); internals (paths, stack fragments) go only to the server console, never on the wire. 4xx validation messages stay specific — they are deliberate feedback |
 
-The POST allowlist is exact — these ten paths and nothing else:
-`/api/start`, `/api/stop`, `/api/start-all`, `/api/stop-all`, `/api/idea`,
-`/api/idea-status`, `/api/idea-build`, `/api/do`, `/api/remember`,
-`/api/logic-wish` (`POST_ROUTES`, serve.mjs:130). `GET /api/state` is handled
-before the allowlist.
+The route table is exact — the `API` Map (`serve.mjs:195`) holds every endpoint
+with its method; anything else is 404, a known path with the wrong method is
+405. POST routes: `/api/start`, `/api/stop`, `/api/start-all`, `/api/stop-all`,
+`/api/idea`, `/api/idea-status`, `/api/idea-build`, `/api/do`, `/api/remember`,
+`/api/logic-wish`, `/api/backends-approve`, `/api/backends-disable`,
+`/api/backends-remove`, `/api/backends-scan`; GET routes: `/api/state`,
+`/api/backends`. Handlers share one envelope (`ok()`/`err()` helpers) and the
+`flight()` single-flight helper (`/api/do`, `/api/logic-wish`, `/api/backends-scan`).
 
 ### Endpoint reference
 
@@ -104,7 +107,7 @@ allowlisted Host/Origin (403) — the S1 gate runs before routing.
 | POST | `/api/stop-all` | — | `200 {ok:true, results:[{id, ok, message}]}` — everything tracked in `runtime.json` | — |
 | POST | `/api/idea` | `{title, complexity?, mvp?, eta?}` | `201 {ok:true, idea}` (new idea, `status:"new"`) | `400` missing/blank title |
 | POST | `/api/idea-status` | `{id, status}` | `200 {ok:true, idea}` | `400` missing id/status, or status not in `new\|noted\|building\|built\|dropped`; `404` no such idea |
-| POST | `/api/idea-build` | `{id, dryRun?, verify?}` | `200 {ok:true, started:true}` (+`dryRun:true`) — build runs in background | `400` missing/unknown id, already built, builder unregistered; `409` build in flight |
+| POST | `/api/idea-build` | `{id, dryRun?, verify?}` | `200 {ok:true, started:true}` (+`dryRun:true`) — build runs in background | `400` missing id, already built, builder unregistered; `404` no such idea; `409` build in flight |
 | POST | `/api/do` | `{wish, dryRun?}` | `200` doWish result (below) — can take ~10 s (LLM routing) | `400` missing/blank wish; `409` another `/api/do` already running (single-flight) |
 | POST | `/api/remember` | `{text}` | `200 {ok:true, mirrored}` (logged as `by:"dashboard"`, `actor:"dashboard"`) | `400` missing/blank text |
 | POST | `/api/logic-wish` | `{wish}` | `200` progression contract (below) — can take a while (LLM passes) | `400` missing/blank wish; `409` another `/api/logic-wish` already running (single-flight) |
@@ -223,7 +226,7 @@ Notes:
 
 The first face of the Logic layer: a second inline template (`LOGIC_PAGE`,
 serve.mjs:825) served by the same dispatch and the same header set as `/`
-(`HTML_HEADERS`, serve.mjs:347) — `text/html`, `Cache-Control: no-store`,
+(`HTML_HEADERS`, serve.mjs:354) — `text/html`, `Cache-Control: no-store`,
 `X-Frame-Options: DENY`, and the nonce CSP. Like `/` it is **not** token-gated
 (a browser navigates to it; the token gate covers `/api/*` only), but the Host
 and Origin gates still run first (foreign `Host` → `403`), and its inline

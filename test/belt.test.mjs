@@ -892,6 +892,8 @@ test("serve /api/idea-build guards + route/method ordering (isolated store)", as
     assert.match(r.text, /in flight \(executing\)/);
     const seeded = JSON.parse(fs.readFileSync(path.join(storeDir, "ideas.json"), "utf8"));
     assert.equal(seeded.ideas.length, 3, "guards must return before any build starts");
+    r = await post("/api/idea-build", { id: "t-nope" });
+    assert.equal(r.status, 404, "unknown idea id is 404 (consistent with idea-status/backends)");
     r = await post("/api/idea-build", { id: "t-gen", dryRun: true });
     assert.equal(r.status, 200, `dryRun must bypass the live guard: ${r.text}`);
     assert.equal(r.json.started, true);
@@ -902,6 +904,7 @@ test("serve /api/idea-build guards + route/method ordering (isolated store)", as
     assert.equal(r.status, 404, "unknown route is 404 even on GET");
     r = await get("/api/start");
     assert.equal(r.status, 405, "known POST route on GET is 405");
+    assert.equal(r.headers.allow, "POST", "405 carries an Allow header");
     // CSRF guard: a cross-origin form POST cannot set application/json —
     // a tokened POST without a body sends no content-type, like a bare form
     r = await rawHttp("POST", base + "/api/remember", { headers: { "x-belt-token": token } });

@@ -15,6 +15,10 @@
  * POST /api/do            {wish, dryRun?}  wish → route → idea (drive-app-builder picks create an idea; dryRun routes only)
  * POST /api/logic-wish    {wish}  wish → step-guide progression (Logic layer; single-flight, see LOGIC_PAGE)
  * POST /api/remember      {text}
+ * GET  /api/backends      registry listing (remote keys redacted)
+ * POST /api/backends-approve|backends-disable|backends-remove  {id}
+ * POST /api/backends-scan {approve?}  LAN auto-config sweep (single-flight)
+ * POST /connect/backend   halogen registration — pre-gate, x-belt-register key (see docs)
  *
  * Binds 127.0.0.1 only. Zero dependencies. See docs/DASHBOARD.md.
  *
@@ -126,14 +130,38 @@ function buildState() {
 
 // ---------------------------------------------------------------- API
 
-const bad = (message) => ({ status: 400, body: { ok: false, message } });
-// Phase 3: /api/do + /api/logic-wish single-flight — one wish at a time each.
-let doInflight = false, logicWishInflight = false; // separate guards: different work, must not block each other (two progressions would interleave writes to one step graph)
-const POST_ROUTES = new Set(["/api/start", "/api/stop", "/api/start-all", "/api/stop-all",
-  "/api/idea", "/api/idea-status", "/api/idea-build", "/api/do", "/api/remember", "/api/logic-wish",
-  "/api/backends-approve", "/api/backends-disable", "/api/backends-remove", "/api/backends-scan"]);
-// LAN auto-config sweep is a few seconds of probes — one at a time
-let scanInflight = false;
+// One envelope for every endpoint: success {ok:true,...}, failure
+// {ok:false,message}. Status codes: 400 validation, 404 unknown route/id,
+// 405 wrong method (with Allow header), 409 single-flight, 415 wrong
+// content-type, 413 oversized body, 500 unexpected (generic message —
+// internals stay in the console). Handlers stay short: validate with needStr
+// (throws httpError, mapped by the server-level catch), do the work, return
+// ok(...). raw() is the escape hatch for routes whose body IS the resource
+// (/api/state, the doWish result, the progression contract) — no envelope.
+const ok = (body = {}) => ({ status: 200, body: { ok: true, ...body } });
+const raw = (status, body, headers) => ({ status, body, ...(headers ? { headers } : {}) });
+const err = (status, message, headers) => raw(status, { ok: false, message }, headers);
+const bad = (message) => err(400, message);
+const notFound = (message) => err(404, message);
+const conflict = (message) => err(409, message);
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+const needStr = (v, name) => {
+  const s = nonEmptyStr(v);
+  if (!s) throw httpError(400, `missing ${name}`);
+  return s;
+};
+// Phase 3 single-flight guards — one wish at a time each; separate keys
+// because they are different work that must not block each other (two
+// progressions would interleave writes to one step graph). The .finally clear
+// means a throwing handler can't wedge the guard. Process-local — CLI/MCP
+// bypass them (documented residual). "scan" = the LAN sweep (a few seconds of
+// probes — one at a time).
+const flights = new Set();
+function flight(key, busyMessage, fn) {
+  if (flights.has(key)) return Promise.resolve(conflict(busyMessage));
+  flights.add(key);
+  return Promise.resolve().then(fn).finally(() => flights.delete(key));
+}
 // newlines in user strings would forge extra console lines (log injection)
 const log = (...a) => console.log(new Date().toISOString(), "-", ...a.map((x) => String(x).replace(/[\r\n]+/g, " ")));
 
@@ -162,181 +190,160 @@ function readJsonBody(req) {
   });
 }
 
-async function handleApi(method, pathname, req) {
-  if (method === "GET" && pathname === "/api/state")
-    return { status: 200, body: await buildState() };
-  if (method === "GET" && pathname === "/api/backends")
-    return { status: 200, body: { ok: true, backends: loadBackends().backends.map(redactBackend) } };
-  // route first, then method: GET /api/typo is a 404, not a misleading 405
-  if (!POST_ROUTES.has(pathname))
-    return { status: 404, body: { ok: false, message: "unknown endpoint" } };
-  if (method !== "POST")
-    return { status: 405, body: { ok: false, message: "method not allowed" } };
-  // CSRF: loopback alone does NOT protect — a hostile page can form-POST with
-  // a "simple" Content-Type (text/plain…) and no preflight, driving start/stop/
-  // build/remember cross-origin. Requiring application/json forces a CORS
-  // preflight that a foreign origin cannot forge; the dashboard's own fetch
-  // already sends this header.
-  if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
-    req.resume(); // don't leave an unread body stalling the socket
-    return { status: 415, body: { ok: false, message: "POSTs must use Content-Type: application/json" } };
-  }
+// The whole API surface in one table: method + run(body, {pathname}). A Map,
+// not an object — "/api/constructor" must not resolve to Object.prototype.
+const API = new Map([
+  ["/api/state", { method: "GET", run: async () => raw(200, await buildState()) }],
+  ["/api/backends", { method: "GET", run: () => ok({ backends: loadBackends().backends.map(redactBackend) }) }],
+  ["/api/start", { method: "POST", run: async (b) => {
+    const id = needStr(b.id, "id");
+    const r = await startTool(id);
+    log(`POST /api/start ${id} -> ${r.message}`);
+    return raw(r.ok ? 200 : 400, r);
+  } }],
+  ["/api/stop", { method: "POST", run: async (b) => {
+    const id = needStr(b.id, "id");
+    const r = await stopTool(id);
+    log(`POST /api/stop ${id} -> ${r.message}`);
+    return raw(r.ok ? 200 : 400, r);
+  } }],
+  ["/api/start-all", { method: "POST", run: async () => {
+    const results = await startAll();
+    log(`POST /api/start-all -> ${results.length} result(s)`);
+    return ok({ results });
+  } }],
+  ["/api/stop-all", { method: "POST", run: async () => {
+    const results = await stopAll();
+    log(`POST /api/stop-all -> ${results.length} result(s)`);
+    return ok({ results });
+  } }],
+  ["/api/idea", { method: "POST", run: (b) => {
+    const title = needStr(b.title, "title");
+    const idea = addIdea({
+      title,
+      // coerce types: a JSON body could carry objects/arrays where strings
+      // belong, and they would persist into ideas.json forever — objects
+      // stringify to "[object Object]", so drop non-primitives outright
+      complexity: isIdeaComplexity(b.complexity) ? b.complexity : undefined,
+      mvp: asText(b.mvp),
+      eta: asText(b.eta),
+    });
+    log(`POST /api/idea -> ${idea.id}: ${idea.title}`);
+    return raw(201, { ok: true, idea });
+  } }],
+  ["/api/idea-status", { method: "POST", run: (b) => {
+    const id = nonEmptyStr(b.id), status = nonEmptyStr(b.status);
+    if (!id || !status) return bad("missing id or status");
+    if (!isIdeaStatus(status)) return bad(`status must be one of: ${IDEA_STATUSES.join(", ")}`);
+    const idea = setIdeaStatus(id, status);
+    if (!idea) return notFound(`no idea with id "${id}"`);
+    log(`POST /api/idea-status ${id} -> ${idea.status}`);
+    return ok({ idea });
+  } }],
+  ["/api/idea-build", { method: "POST", run: (b) => {
+    const id = needStr(b.id, "id");
+    const idea = loadIdeas().ideas.find((x) => x.id === id);
+    if (!idea) return notFound(`no idea with id "${id}"`); // 404, consistent with idea-status/backends
+    if (idea.status === "built") return bad(`${id} is already built`);
+    // "building" only persists after a failed/incomplete attempt (buildIdea
+    // writes status post-POST), so it means "retry me", not "in flight" —
+    // allow rebuilds from it (matches CLI semantics; only "built" is final).
+    // same asBool()/notFalse() semantics the MCP server uses (lib/validate) —
+    // string "true"/"false" must not silently mean the opposite on one entry point
+    const dryRun = asBool(b.dryRun);
+    const verify = notFalse(b.verify); // compile-verify by default (opt out: verify:false or "false")
+    // A fresh live marker means a build is genuinely in flight (buildIdea
+    // writes it synchronously at start) — don't stack a duplicate build on it.
+    const bp = idea.build;
+    const live = !dryRun && bp && (bp.phase === "generating" || bp.phase === "verifying" || bp.phase === "executing")
+      && Date.now() - Date.parse(bp.startedAt || 0) < 45 * 60 * 1000;
+    if (live) return conflict(`build already in flight (${bp.phase}) — watch: belt idea show ${id}`);
+    // buildIdea fails synchronously when the builder isn't registered — don't
+    // answer started:true and toast "build started" for a build that never runs
+    // mirror buildIdea: linkedActions ideas never touch the builder, and
+    // dryRun only reports — a missing builder must not 400 either case
+    const hasActions = Array.isArray(idea.linkedActions) && idea.linkedActions.some((a) => a?.tool);
+    if (!dryRun && !hasActions && !findTool("drive-app-builder")?.run?.port)
+      return bad("drive-app-builder is not registered with a port — nothing was started");
+    // Fire-and-forget: a real build takes minutes (builder auto-start + long
+    // POST + optional verify job). The page learns the outcome via the 5s
+    // /api/state refresh.
+    Promise.resolve(buildIdea(id, { dryRun, verify }))
+      .then((r) => log(`build ${id}${dryRun ? " (dry-run)" : ""} -> ${r.ok ? "ok" : "FAILED: " + r.message}`))
+      .catch((e) => log(`build ${id} threw: ${e.message || e}`));
+    log(`POST /api/idea-build ${id}${dryRun ? " (dry-run)" : ""} -> started`);
+    return ok({ started: true, ...(dryRun ? { dryRun: true } : {}) });
+  } }],
+  ["/api/do", { method: "POST", run: (b) => {
+    const wish = needStr(b.wish, "wish");
+    const dryRun = asBool(b.dryRun); // same string form as /api/idea-build
+    // Routing takes ~10s when the local LLM answers (routeWish falls back to
+    // lexical scoring when it doesn't); the page disables its button while
+    // waiting. autoBuild stays false — the page builds via /api/idea-build.
+    return flight("do", "a /api/do is already running — one wish at a time", async () => {
+      const r = await doWish(wish, { useLlm: true, autoBuild: false, dryRun });
+      log(`POST /api/do "${wish.slice(0, 80)}"${dryRun ? " (dry-run)" : ""} -> ${r.action} via ${r.routed.tool || "none"}`);
+      return raw(200, r); // doWish result passes through verbatim
+    });
+  } }],
+  ["/api/backends-scan", { method: "POST", run: (b) => flight("scan", "a scan is already running", async () => {
+    const approve = asBool(b.approve);
+    const r = await scanNetwork({ approve });
+    if (!r.ok) return bad(r.message);
+    log(`POST /api/backends-scan -> scanned ${r.scanned}, found ${r.results.length}${approve ? " (auto-approve private)" : ""}`);
+    return ok({ scanned: r.scanned, found: r.results.length, results: r.results, message: `scanned ${r.scanned} endpoints, found ${r.results.length}` });
+  }) }],
+  ["/api/backends-approve", { method: "POST", run: (b, { pathname }) => backendMutation(pathname, b) }],
+  ["/api/backends-disable", { method: "POST", run: (b, { pathname }) => backendMutation(pathname, b) }],
+  ["/api/backends-remove", { method: "POST", run: (b, { pathname }) => backendMutation(pathname, b) }],
+  ["/api/remember", { method: "POST", run: (b) => {
+    const text = needStr(b.text, "text");
+    const r = remember(text, "dashboard", { actor: "dashboard" });
+    log(`POST /api/remember -> ${text.slice(0, 80)}`);
+    return ok(r);
+  } }],
+  ["/api/logic-wish", { method: "POST", run: (b) => {
+    const wish = needStr(b.wish, "wish");
+    // Same single-flight shape as /api/do: one progression at a time (the loop
+    // is LLM-heavy and its passes write one shared step graph).
+    return flight("logic-wish", "a /api/logic-wish is already running — one wish at a time", async () => {
+      // FROZEN CONTRACT (lib/logic/progression.mjs): {ok, wishId, steps[],
+      // transcript[], method, message?}. Passed through verbatim.
+      const r = await runWishProgression(wish, { useLlm: true });
+      log(`POST /api/logic-wish "${wish.slice(0, 80)}" -> ${r && r.ok ? "ok" : "FAILED"} ${r && r.wishId || "?"} method=${r && r.method || "?"} steps=${r && Array.isArray(r.steps) ? r.steps.length : 0}`);
+      return raw(200, r);
+    });
+  } }],
+]);
 
-  const b = await readJsonBody(req);
-  switch (pathname) {
-    case "/api/start": {
-      const id = nonEmptyStr(b.id);
-      if (!id) return bad("missing id");
-      const r = await startTool(id);
-      log(`POST /api/start ${id} -> ${r.message}`);
-      return { status: r.ok ? 200 : 400, body: r };
+function backendMutation(pathname, b) {
+  const id = needStr(b.id, "id");
+  const fn = pathname.endsWith("approve") ? approveBackend : pathname.endsWith("disable") ? disableBackend : removeBackend;
+  const r = fn(id);
+  if (!r) return notFound(`no backend with id "${id}"`);
+  log(`POST ${pathname} ${id} -> ok`);
+  return ok({ backend: r });
+}
+
+// route first, then method: GET /api/typo is a 404, not a misleading 405
+async function handleApi(method, pathname, req) {
+  const route = API.get(pathname);
+  if (!route) return notFound("unknown endpoint");
+  if (method !== route.method) return err(405, "method not allowed", { Allow: route.method });
+  let b = {};
+  if (route.method === "POST") {
+    // CSRF: loopback alone does NOT protect — a hostile page can form-POST with
+    // a "simple" Content-Type (text/plain…) and no preflight, driving start/stop/
+    // build/remember cross-origin. Requiring application/json forces a CORS
+    // preflight that a foreign origin cannot forge; the dashboard's own fetch
+    // already sends this header.
+    if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+      req.resume(); // don't leave an unread body stalling the socket
+      return err(415, "POSTs must use Content-Type: application/json");
     }
-    case "/api/stop": {
-      const id = nonEmptyStr(b.id);
-      if (!id) return bad("missing id");
-      const r = await stopTool(id);
-      log(`POST /api/stop ${id} -> ${r.message}`);
-      return { status: r.ok ? 200 : 400, body: r };
-    }
-    case "/api/start-all": {
-      const results = await startAll();
-      log(`POST /api/start-all -> ${results.length} result(s)`);
-      return { status: 200, body: { ok: true, results } };
-    }
-    case "/api/stop-all": {
-      const results = await stopAll();
-      log(`POST /api/stop-all -> ${results.length} result(s)`);
-      return { status: 200, body: { ok: true, results } };
-    }
-    case "/api/idea": {
-      const title = nonEmptyStr(b.title);
-      if (!title) return bad("missing title");
-      const idea = addIdea({
-        title,
-        // coerce types: a JSON body could carry objects/arrays where strings
-        // belong, and they would persist into ideas.json forever — objects
-        // stringify to "[object Object]", so drop non-primitives outright
-        complexity: isIdeaComplexity(b.complexity) ? b.complexity : undefined,
-        mvp: asText(b.mvp),
-        eta: asText(b.eta),
-      });
-      log(`POST /api/idea -> ${idea.id}: ${idea.title}`);
-      return { status: 201, body: { ok: true, idea } };
-    }
-    case "/api/idea-status": {
-      const id = nonEmptyStr(b.id);
-      if (!id || !nonEmptyStr(b.status)) return bad("missing id or status");
-      if (!isIdeaStatus(b.status)) return bad(`status must be one of: ${IDEA_STATUSES.join(", ")}`);
-      const idea = setIdeaStatus(id, b.status);
-      if (!idea) return { status: 404, body: { ok: false, message: `no idea with id "${b.id}"` } };
-      log(`POST /api/idea-status ${b.id} -> ${idea.status}`);
-      return { status: 200, body: { ok: true, idea } };
-    }
-    case "/api/idea-build": {
-      const id = nonEmptyStr(b.id);
-      if (!id) return bad("missing id");
-      const idea = loadIdeas().ideas.find((x) => x.id === id);
-      if (!idea) return bad(`no idea with id "${id}"`);
-      if (idea.status === "built") return bad(`${id} is already built`);
-      // "building" only persists after a failed/incomplete attempt (buildIdea
-      // writes status post-POST), so it means "retry me", not "in flight" —
-      // allow rebuilds from it (matches CLI semantics; only "built" is final).
-      // same asBool()/notFalse() semantics the MCP server uses (lib/validate) —
-      // string "true"/"false" must not silently mean the opposite on one entry point
-      const dryRun = asBool(b.dryRun);
-      const verify = notFalse(b.verify); // compile-verify by default (opt out: verify:false or "false")
-      // A fresh live marker means a build is genuinely in flight (buildIdea
-      // writes it synchronously at start) — don't stack a duplicate build on it.
-      const bp = idea.build;
-      const live = !dryRun && bp && (bp.phase === "generating" || bp.phase === "verifying" || bp.phase === "executing")
-        && Date.now() - Date.parse(bp.startedAt || 0) < 45 * 60 * 1000;
-      if (live) return { status: 409, body: { ok: false, message: `build already in flight (${bp.phase}) — watch: belt idea show ${id}` } };
-      // buildIdea fails synchronously when the builder isn't registered — don't
-      // answer started:true and toast "build started" for a build that never runs
-      // mirror buildIdea: linkedActions ideas never touch the builder, and
-      // dryRun only reports — a missing builder must not 400 either case
-      const hasActions = Array.isArray(idea.linkedActions) && idea.linkedActions.some((a) => a?.tool);
-      if (!dryRun && !hasActions && !findTool("drive-app-builder")?.run?.port)
-        return { status: 400, body: { ok: false, message: "drive-app-builder is not registered with a port — nothing was started" } };
-      // Fire-and-forget: a real build takes minutes (builder auto-start + long
-      // POST + optional verify job). The page learns the outcome via the 5s
-      // /api/state refresh.
-      Promise.resolve(buildIdea(id, { dryRun, verify }))
-        .then((r) => log(`build ${id}${dryRun ? " (dry-run)" : ""} -> ${r.ok ? "ok" : "FAILED: " + r.message}`))
-        .catch((e) => log(`build ${id} threw: ${e.message || e}`));
-      log(`POST /api/idea-build ${id}${dryRun ? " (dry-run)" : ""} -> started`);
-      return { status: 200, body: { ok: true, started: true, ...(dryRun ? { dryRun: true } : {}) } };
-    }
-    case "/api/do": {
-      const wish = nonEmptyStr(b.wish);
-      if (!wish) return bad("missing wish");
-      // Phase 3 single-flight: a wish can take ~10s+ (LLM routing) and each one
-      // spawns LLM calls — concurrent wishes pile up. Process-local guard (CLI
-      // and MCP bypass it — documented residual).
-      if (doInflight) return { status: 409, body: { ok: false, message: "a /api/do is already running — one wish at a time" } };
-      const dryRun = asBool(b.dryRun); // same string form as /api/idea-build
-      doInflight = true;
-      try {
-        // Routing takes ~10s when the local LLM answers (routeWish falls back to
-        // lexical scoring when it doesn't); the page disables its button while
-        // waiting. autoBuild stays false — the page builds via /api/idea-build.
-        const r = await doWish(wish, { useLlm: true, autoBuild: false, dryRun });
-        log(`POST /api/do "${wish.slice(0, 80)}"${dryRun ? " (dry-run)" : ""} -> ${r.action} via ${r.routed.tool || "none"}`);
-        return { status: 200, body: r };
-      } finally {
-        doInflight = false; // finally-clear: a throwing doWish must not wedge the guard
-      }
-    }
-    case "/api/backends-scan": {
-      if (scanInflight) return { status: 409, body: { ok: false, message: "a scan is already running" } };
-      scanInflight = true;
-      try {
-        const r = await scanNetwork({ approve: asBool(b.approve) });
-        if (!r.ok) return bad(r.message);
-        log(`POST /api/backends-scan -> scanned ${r.scanned}, found ${r.results.length}${b.approve ? " (auto-approve private)" : ""}`);
-        return { status: 200, body: { ok: true, scanned: r.scanned, found: r.results.length, results: r.results, message: `scanned ${r.scanned} endpoints, found ${r.results.length}` } };
-      } finally { scanInflight = false; }
-    }
-    case "/api/backends-approve":
-    case "/api/backends-disable":
-    case "/api/backends-remove": {
-      const id = nonEmptyStr(b.id);
-      if (!id) return bad("missing id");
-      const fn = pathname.endsWith("approve") ? approveBackend : pathname.endsWith("disable") ? disableBackend : removeBackend;
-      const r = fn(id);
-      if (!r) return { status: 404, body: { ok: false, message: `no backend with id "${id}"` } };
-      log(`POST ${pathname} ${id} -> ok`);
-      return { status: 200, body: { ok: true, backend: r } };
-    }
-    case "/api/remember": {
-      const text = nonEmptyStr(b.text);
-      if (!text) return bad("missing text");
-      const r = remember(text, "dashboard", { actor: "dashboard" });
-      log(`POST /api/remember -> ${text.slice(0, 80)}`);
-      return { status: 200, body: { ok: true, ...r } };
-    }
-    case "/api/logic-wish": {
-      const wish = nonEmptyStr(b.wish);
-      if (!wish) return bad("missing wish");
-      // Same single-flight shape as /api/do: one progression at a time (the loop
-      // is LLM-heavy and its passes write one shared step graph). Process-local
-      // guard — CLI/MCP bypass it, same documented residual as doInflight.
-      if (logicWishInflight) return { status: 409, body: { ok: false, message: "a /api/logic-wish is already running — one wish at a time" } };
-      logicWishInflight = true;
-      try {
-        // FROZEN CONTRACT (lib/logic/progression.mjs): {ok, wishId, steps[],
-        // transcript[], method, message?}. Passed through verbatim — the stub's
-        // canned one-step plan is the contract demo until W3 lands the real loop.
-        const r = await runWishProgression(wish, { useLlm: true });
-        log(`POST /api/logic-wish "${wish.slice(0, 80)}" -> ${r && r.ok ? "ok" : "FAILED"} ${r && r.wishId || "?"} method=${r && r.method || "?"} steps=${r && Array.isArray(r.steps) ? r.steps.length : 0}`);
-        return { status: 200, body: r };
-      } finally {
-        logicWishInflight = false; // finally-clear: a throwing progression must not wedge the guard
-      }
-    }
-    default:
-      return { status: 404, body: { ok: false, message: "unknown endpoint" } };
+    b = await readJsonBody(req);
   }
+  return route.run(b, { pathname, req });
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -351,12 +358,13 @@ const HTML_HEADERS = {
   "Content-Security-Policy": CSP,
 };
 
-const sendJson = (res, status, obj) => {
+const sendJson = (res, status, obj, extra) => {
   const body = JSON.stringify(obj);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
     "Cache-Control": "no-store",
+    ...(extra || {}),
   });
   res.end(body);
 };
@@ -373,7 +381,7 @@ const server = http.createServer(async (req, res) => {
     // preflight this server never answers). Registration only yields state
     // "pending" — the operator approves before the backend ever sees a prompt.
     if (pathname === "/connect/backend") {
-      if (req.method !== "POST") return sendJson(res, 405, { ok: false, message: "use POST /connect/backend" });
+      if (req.method !== "POST") return sendJson(res, 405, { ok: false, message: "use POST /connect/backend" }, { Allow: "POST" });
       const cOrigin = req.headers.origin ? String(req.headers.origin).toLowerCase() : "";
       if (cOrigin && !ALLOWED_ORIGINS.has(cOrigin)) return sendJson(res, 403, { ok: false, message: "Origin not allowed" });
       if (!checkRegistrationKey(req.headers["x-belt-register"]))
@@ -403,7 +411,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/favicon.ico") { res.writeHead(204); return res.end(); }
     if (pathname.startsWith("/api/")) {
       const r = await handleApi(req.method, pathname, req);
-      return sendJson(res, r.status, r.body);
+      return sendJson(res, r.status, r.body, r.headers);
     }
     sendJson(res, 404, { ok: false, message: "not found" });
   } catch (e) {
