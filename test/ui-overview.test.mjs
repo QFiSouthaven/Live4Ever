@@ -74,4 +74,8 @@ test("overview descriptor: badge stays null, CSS stays scoped, client stays ES5 
   assert.equal((client.match(/example:/g) || []).length, 3, "three rotating example wishes");
   // render() writes textContent only — nothing from /api/state reaches innerHTML
   assert.ok(!client.includes("innerHTML"), "overview render must not use innerHTML");
+  // countUp's digit regex must survive the template literal as /^\d+/ (one
+  // backslash). Written as /^d+/ it silently matches a literal "d" and the
+  // count-up never fires — the exact bug this pins against.
+  assert.ok(/match\(\/\^\\d\+\//.test(client), "countUp digit regex must emit as /^\\d+/");
 });

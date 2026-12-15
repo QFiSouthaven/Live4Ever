@@ -150,6 +150,24 @@ main{view-transition-name:main-content}
 @keyframes vt-out{from{opacity:1}to{opacity:0;transform:translateY(-4px)}}
 @keyframes vt-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes dot-pulse{50%{box-shadow:0 0 10px 3px color-mix(in oklab,var(--green) 55%,transparent)}}
+/* ---- conic ring glow (eye-candy pass 3): wish-row focus + running-tool cards.
+   @property makes the angle animatable; the mask trick keeps it a true 1.5px
+   ring around the border-box. Reduced-motion kill-switch freezes the spin. ---- */
+@property --ring-angle{syntax:'<angle>';inherits:false;initial-value:0deg}
+@keyframes ring-spin{to{--ring-angle:360deg}}
+.ring{position:relative}
+.ring:focus-within,.card:has(.dot.up){position:relative}
+.ring:focus-within::before,.card:has(.dot.up)::before{
+  content:"";position:absolute;inset:-1.5px;padding:1.5px;pointer-events:none;
+  background:conic-gradient(from var(--ring-angle),transparent 0deg,
+    color-mix(in oklab,var(--accent) 60%,transparent) 60deg,transparent 130deg,
+    transparent 230deg,color-mix(in oklab,var(--violet) 50%,transparent) 300deg,transparent 360deg);
+  -webkit-mask:linear-gradient(#000 0 0) padding-box,linear-gradient(#000 0 0);
+  mask:linear-gradient(#000 0 0) padding-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude;
+  animation:ring-spin 6s linear infinite}
+.ring:focus-within::before{border-radius:calc(var(--radius-sm) + 2px)}
+.card:has(.dot.up)::before{border-radius:calc(var(--radius) + 2px)}
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
   nav a.active::after{view-transition-name:none}

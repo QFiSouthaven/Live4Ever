@@ -36,12 +36,12 @@ ease-out for entrances / ease-in for exits, animate only `transform`/`opacity`
 |---|---|---|---|
 | 1 | Motion tokens (`--ease-out`, `--dur-fast/med`) + reduced-motion switch + hover/press micro-states + focus-visible ring + tabular-nums | `ui/styles.mjs` | **landed** |
 | 2 | View Transitions tab switch + sliding nav pill (`view-transition-name` on the active-tab underline) | `ui/shell.mjs`, `ui/styles.mjs` | **landed** |
-| 3 | `light-dark()` / `color-mix()` token refactor (halves the token file, makes every glow theme-aware) | `ui/styles.mjs` | proposed |
-| 4 | Ambient hero glow (blurred radial-gradient orbs) + glass nav (`backdrop-filter` + translucent `color-mix` bg) + pulsing running-tool dots | styles + overview/tools tabs | proposed |
-| 5 | `@property` animated conic-gradient ring on wish-hero focus + running-tool cards | styles + overview/tools | proposed |
-| 6 | `@starting-style` enters + `nth-child` staggered list rows + shimmer skeletons | styles + memory/ideas tabs | proposed |
-| 7 | Count-up stat strip (rAF, ES5), scroll shadows on long feeds (`background: local` trick) | overview/memory | proposed |
-| 8 | Popover-API hints layer + `<dialog>` for destructive confirms | shell + backends tab | proposed |
+| 3 | `light-dark()` / `color-mix()` token refactor (halves the token file, makes every glow theme-aware) | `ui/styles.mjs` | **landed** (ccb13c1) |
+| 4 | Ambient hero glow (blurred radial-gradient orbs) + glass nav (`backdrop-filter` + translucent `color-mix` bg) + pulsing running-tool dots | styles + overview/tools tabs | **landed** (ccb13c1) |
+| 5 | `@property` animated conic-gradient ring on wish-hero focus + running-tool cards | styles + overview/tools | **landed** |
+| 6 | `@starting-style` enters + `nth-child` staggered list rows + shimmer skeletons | styles + memory/ideas tabs | **deferred** — tabs re-render innerHTML on every poll/SSE refresh, so row enter animations would replay every 5 s; needs render-diffing first |
+| 7 | Count-up stat strip (rAF, ES5), scroll shadows on long feeds (`background: local` trick) | overview/memory | **partial** — count-up landed (ticks on value change, seq-tokened); scroll shadows deferred (needs opaque scroller bg, modest payoff on a 380px feed) |
+| 8 | Popover-API hints layer + `<dialog>` for destructive confirms | shell + backends tab | **deferred** — would re-cut the tested hints-toggle UX for modest gain |
 
 Items 1–2 change how the dashboard *feels* for ~80 lines; 3 is the enabler for the
 glow tier. None of them touch interpolation or fetch anything, so the

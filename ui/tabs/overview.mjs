@@ -41,7 +41,7 @@ export const tab = {
     return `<div class="ov-hero">
   <p class="ov-q">what do you want to do?</p>
   <p class="ov-a">say it in plain words — the router picks the tool, the belt runs it</p>
-  <div class="note-row ov-wish-row">
+  <div class="note-row ov-wish-row ring">
     <input id="ov-wish" type="text" placeholder="what do you want to do? wish for an app — routed to the best tool…" maxlength="300" aria-label="wish">
     <button class="btn ov-wish-btn" data-act="ov-wish">wish it</button>
   </div>
@@ -72,9 +72,31 @@ var EXAMPLES = [
 ];
 var MEMORY_TAIL = 15; // /api/state ships memoryTail(15) — a full tail is "15+"
 var phIndex = 0;
+var REDUCE = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+// count-up: when a stat's leading number CHANGES, tick to the new value
+// (400 ms ease-out cubic). First paint ("—" → value) and reduced-motion set
+// directly; a per-element sequence token cancels superseded animations.
+function countUp(b, text){
+  var old = b.textContent || '';
+  if (old === text) return;
+  var om = old.match(/^\\d+/), nm = text.match(/^(\\d+)/);
+  if (REDUCE || !om || !nm) { b.textContent = text; return; }
+  var from = parseInt(om[0], 10), to = parseInt(nm[0], 10), suffix = text.slice(nm[0].length);
+  if (from === to) { b.textContent = text; return; }
+  var seq = (b._seq || 0) + 1; b._seq = seq;
+  var t0 = 0;
+  function step(ts){
+    if (b._seq !== seq) return;
+    if (!t0) t0 = ts;
+    var p = Math.min(1, (ts - t0) / 400);
+    b.textContent = String(Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3)))) + suffix;
+    if (p < 1) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
 function setStat(key, text, cls){
   var b = document.getElementById('ov-stat-' + key);
-  if (b) b.textContent = text;
+  if (b) countUp(b, text);
   var card = document.getElementById('ov-card-' + key);
   if (!card) return;
   card.classList.remove('bad');
