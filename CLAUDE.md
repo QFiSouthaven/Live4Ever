@@ -93,7 +93,9 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   (every command/flag), `core-internals.md` (lib/* flows + accepted security
   residuals), `mcp-integration.md`
   (all 23 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
-  (HTTP API + store formats), `runbook.md` (ops/troubleshooting).
+  (HTTP API + store formats), `runbook.md` (ops/troubleshooting). After editing
+  any doc with `file.mjs:NNN` citations, run `node scripts/check-doc-refs.mjs` —
+  it verifies every citation's target line actually contains the symbol cited.
 
 ## Registered tools (see `belt list` for live status)
 
