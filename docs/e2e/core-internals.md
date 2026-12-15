@@ -487,7 +487,7 @@ line onward, and an unchained line inside the chain region is a hole
 (lib/memory.mjs:80-85). Text is capped at `MEMORY_MAX_LEN` 8000 chars
 (lib/memory.mjs:19, 29-30) so one pathological line can't bloat the log;
 `actor` records who wrote the line — `cli` (belt.mjs:419), `mcp`
-(mcp/belt-mcp.mjs:83), `dashboard` (serve.mjs:313), or `auto` for
+(mcp/belt-mcp.mjs:83), `dashboard` (serve.mjs:322), or `auto` for
 belt-internal events.
 
 Then it *best-effort mirrors* into the P0 Root Memory Hub: read
