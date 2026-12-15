@@ -29,6 +29,7 @@ How the belt finds and tracks tools (manifests, `store/runtime.json`, pid-identi
 | `belt memory [n] [--grep t] [--tool id]` | Read/search the shared memory log |
 | `belt output save\|list\|copy` | Manage saved artifacts in `store/outputs/` |
 | `belt add <path> [--id slug] [--port N] [--write]` | Draft a manifest for a new project |
+| `belt orchestrate plan\|run\|status\|collect [--queue f] [--jobs N] [--dry-run] [--run id]` | Queue-driven worker pool (headless `claude -p` workers) |
 | `belt serve` | Web dashboard on :4810 (foreground) |
 | `belt test [<id>\|--all]` | Belt self-test, one tool's suite, or all suites |
 | `belt report` | Markdown snapshot of everything → `store/outputs/` |
@@ -456,6 +457,56 @@ belt add C:\Dev\my-new-tool
 belt add C:\Dev\my-new-tool --id my-tool --port 8899 --write
 ```
 
+## belt orchestrate
+
+Queue-driven worker pool — the fan-out that built this belt, made re-runnable
+(idea-mxnnznwz). A queue file lists N worker tasks; `run` spawns them as
+headless `claude -p` workers (argv spawn, never a shell string), up to
+`--jobs` concurrent, recording per-task state under `store/orchestrate/<runId>/`
+(gitignored). Delegates to `scripts/orchestrate.mjs` and propagates its exit code.
+
+```bat
+belt orchestrate plan --queue queue.json
+belt orchestrate run --queue queue.json --jobs 4
+belt orchestrate status
+belt orchestrate collect --run example-2026-12-14-15-30-45
+```
+
+| Flag | Meaning |
+|---|---|
+| `--queue <f>` | Queue JSON, required by `plan`/`run`; task `cwd`/`brief` paths resolve relative to the queue file |
+| `--jobs N` | Max concurrent workers for `run` (default 4) |
+| `--dry-run` | `run` prints the resolved plan and spawns nothing |
+| `--run <id>` | Which run `status`/`collect` read (default: the newest) |
+
+Queue shape (`scripts/orchestrate.example.queue.json` ships a runnable stub —
+its `workerCmd` is a `node -e` stub that exits 0, so the example never
+touches a real model; the trailing `--` in it stops node's option parser from
+eating the claude flags the pool appends):
+
+```json
+{
+  "id": "example",
+  "workerCmd": ["claude"],
+  "defaults": { "model": "sonnet", "budgetUsd": 5 },
+  "tasks": [
+    { "name": "w1", "brief": "briefs/W1.md", "branch": "fanout/w1", "cwd": "../wt/w1",
+      "owns": ["docs/**"], "model": "opus", "budgetUsd": 8, "timeoutMs": 4500000 }
+  ]
+}
+```
+
+Each worker is spawned as `workerCmd + ["-p", "Read <brief> and execute it
+exactly…", "--model", m, "--max-budget-usd", b, "--dangerously-skip-permissions",
+"--strict-mcp-config", "--output-format", "json"]` with cwd = the task's `cwd`;
+`model`/`budgetUsd` come from the task, else `defaults`. Per-task
+stdout/stderr land in `<runId>/<task>.out/.err`; `status.json` tracks each
+task through `queued → running → done|failed|timeout` (a per-task `timeoutMs`
+kills and marks `timeout`). `collect` mechanically gathers the verification
+inputs: state + exit code + report tail + `git diff --stat base...HEAD`
+(base = the cwd's HEAD recorded at spawn time, so pre-existing uncommitted
+state can't masquerade as the worker's work).
+
 ## belt serve
 
 Runs the web dashboard (`serve.mjs`) in the **foreground** on `http://127.0.0.1:4810` — tool cards, ideas panel, memory feed, outputs. Ctrl+C to stop. Exit code is serve's own. Every `/api/*` call (GET included) must carry the `x-belt-token` header matching the per-startup token written to `store/dashboard.token` (the served page embeds it); a stale tab gets 401, and a foreign `Host`/`Origin` gets 403. If the token file can't be written, serve refuses to start. Full details: [../DASHBOARD.md](../DASHBOARD.md).
@@ -547,6 +598,7 @@ belt json
 - **Detached builds** (`idea build --async`, `belt do`) log to `store/logs/build-<id>.log` — read them with `belt logs build-<id> 100`.
 - **`belt backup` nudges past 10 snapshots** and only copies store *data* files (no logs/outputs).
 - **`belt add` is read-only until `--write`** and refuses to overwrite or collide; always review the GUESSED/UNCERTAIN header before registering.
+- **`belt orchestrate` workers run unsupervised** (headless, permission prompts skipped) — point task `cwd` at disposable git worktrees, never your working tree. Run state lives in `store/orchestrate/` (gitignored); `plan` and `run --dry-run` spawn nothing, and the test suite only ever spawns `node -e` stubs.
 - **`belt serve` is foreground** — start it in its own terminal (or `belt start` nothing for it; it is not a registered tool). Its `/api/*` surface (GET included) is token-gated with a per-startup token written to `store/dashboard.token`; a tab that predates a serve restart gets 401 until reloaded. See [../DASHBOARD.md](../DASHBOARD.md).
 - **`L4E_TOOLS_DIR` / `L4E_STORE_DIR` / `L4E_P0_MEMORY`** in your environment silently redirect the registry and stores (the belt warns once at import); `L4E_BACKUP_DIR`, `L4E_LMSTUDIO_BASE`, `L4E_OLLAMA_BASE` and `L4E_LOCK_STALE_MS` (the store-lock stale window + waiter budget, default 10000 ms) redirect the backup root, LLM backends and lock timing without the warning. `belt doctor` lists every seam that is currently set. Details in [core-internals.md](core-internals.md).
 

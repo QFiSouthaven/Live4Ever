@@ -10,8 +10,9 @@
  * Register in Claude Code (.mcp.json at hub root — already done) or in
  * Aether Shunt's bridge/mcp-servers.json.
  */
+import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as lib from "../lib.mjs";
 
@@ -44,6 +45,7 @@ const TOOLS = [
   { name: "idea_build", description: "Hand an idea to the drive-app-builder (starts it if needed, POSTs to /api/request). Long-running; use dryRun=true to preview the prompt. By default the generated app is exported and compile-verified (npm install + npm run build via the builder's verify-build job) and only marked 'built' if verification passes; pass verify=false to skip.", inputSchema: { type: "object", properties: { id: { type: "string" }, dryRun: { type: "boolean" }, verify: { type: "boolean" } }, required: ["id"] } },
   { name: "belt_add", description: "Draft a tool manifest by scanning a project directory. Dry-run by default (returns draft + evidence, writes nothing); pass write=true to create tools/<id>.tool.json — it refuses id/file collisions and never overwrites, so registering a tool is safe to retry.", inputSchema: { type: "object", properties: { path: { type: "string" }, id: { type: "string" }, port: { type: "number" }, write: { type: "boolean" } }, required: ["path"] } },
   { name: "belt_do", description: "One-shot wish → action (the full diagram): routes the wish to the best tool; an app-builder wish creates an idea (autoBuild=true also runs build+compile-verify now — long). Other picks return the tool + why + a ready belt-call hint for the harness to execute.", inputSchema: { type: "object", properties: { wish: { type: "string" }, dryRun: { type: "boolean" }, autoBuild: { type: "boolean" } }, required: ["wish"] } },
+  { name: "belt_orchestrate", description: "Queue-driven worker pool (the pattern that built this belt): spawn N headless claude -p workers from a queue file. plan validates + prints the resolved argv, spawning nothing. run validates the queue, then hands the pool to a detached supervisor and returns the runId promptly — workers keep running for minutes-to-hours; watch with status. collect gathers the verification inputs (per-task state, exit, report tail, git diff --stat). queue is a path to the queue JSON ({tasks:[{name,brief,branch,cwd,…}]}).", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["plan", "run", "status", "collect"] }, queue: { type: "string" }, runId: { type: "string" }, jobs: { type: "number" }, dryRun: { type: "boolean" } }, required: ["action"] } },
 ];
 
 // JSON from a harness is not type-safe: a string "false" is truthy, a missing
@@ -132,7 +134,45 @@ const handlers = {
     const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 60000 });
     return { exitCode: r.status, written: bool(write) && r.status === 0, draft: r.stdout, errors: (r.stderr || "").slice(0, 500) };
   },
+  belt_orchestrate: ({ action, queue, runId, jobs, dryRun }) => {
+    const a = need(action, "action");
+    if (!["plan", "run", "status", "collect"].includes(a)) return { error: `action must be plan|run|status|collect, got "${a}"` };
+    // a real run outlives any tool call — hand it to the detached supervisor;
+    // plan/status/collect (and run --dry-run) answer inline
+    if (a === "run" && !bool(dryRun)) return orchestrateDetached(need(queue, "queue"), jobs);
+    const args = [path.join(HUB, "scripts", "orchestrate.mjs"), a];
+    if (a === "plan" || a === "run") args.push("--queue", need(queue, "queue"));
+    if (runId) args.push("--run", String(runId));
+    if (a === "run") {
+      if (jobs != null) args.push("--jobs", String(jobs));
+      if (bool(dryRun)) args.push("--dry-run");
+    }
+    const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 60000 });
+    return { exitCode: r.status, output: r.stdout, errors: (r.stderr || "").slice(0, 2000) };
+  },
 };
+
+/**
+ * belt_orchestrate's detached-run path: a real pool run outlives any tool
+ * call (workers run minutes-to-hours) — validate the queue synchronously so
+ * a bad queue errors now, then hand the pool to a detached supervisor process
+ * and return the runId promptly. The supervisor owns store/orchestrate/<rid>/
+ * state; the caller watches with `belt orchestrate status --run <rid>`.
+ */
+function orchestrateDetached(queueArg, jobs) {
+  const script = path.join(HUB, "scripts", "orchestrate.mjs");
+  const check = spawnSync(process.execPath, [script, "plan", "--queue", queueArg], { encoding: "utf8", timeout: 60000 });
+  if (check.status !== 0) return { error: `queue rejected:\n${(check.stderr || check.stdout || "").slice(0, 2000)}` };
+  const rid = `mcp-${lib.nowIso().slice(0, 19).replace(/[:T]/g, "-")}`;
+  const runDir = path.join(lib.ORCH_DIR, rid);
+  fs.mkdirSync(runDir, { recursive: true });
+  const fd = fs.openSync(path.join(runDir, "supervisor.log"), "a");
+  const args = [script, "run", "--queue", queueArg, "--run-id", rid];
+  if (jobs != null) args.push("--jobs", String(jobs));
+  const child = spawn(process.execPath, args, { cwd: HUB, detached: true, stdio: ["ignore", fd, fd], windowsHide: true });
+  child.unref(); fs.closeSync(fd);
+  return { runId: rid, supervisorPid: child.pid, watch: `belt orchestrate status --run ${rid}` };
+}
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");

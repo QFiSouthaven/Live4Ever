@@ -1,0 +1,24 @@
+{
+  "_note": "Runnable example of the orchestrator-pool queue format. workerCmd is a stub that exits 0 immediately, so `belt orchestrate run --queue scripts/orchestrate.example.queue.json` completes without spawning a real claude. The trailing -- matters: the pool appends the claude flags (-p, --model, …) after workerCmd, and -- stops node's own option parser from eating them. For real runs drop workerCmd (default [\"claude\"]) and point cwd at disposable git worktrees — workers run unsupervised with permission prompts skipped.",
+  "id": "example",
+  "workerCmd": ["node", "-e", "process.exit(0)", "--"],
+  "defaults": { "model": "sonnet", "budgetUsd": 5 },
+  "tasks": [
+    {
+      "name": "demo-a",
+      "brief": "../CLAUDE.md",
+      "branch": "example/demo-a",
+      "cwd": ".",
+      "owns": ["docs/**"]
+    },
+    {
+      "name": "demo-b",
+      "brief": "../CLAUDE.md",
+      "branch": "example/demo-b",
+      "cwd": ".",
+      "model": "opus",
+      "budgetUsd": 2,
+      "timeoutMs": 30000
+    }
+  ]
+}

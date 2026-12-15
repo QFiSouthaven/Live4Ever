@@ -13,6 +13,7 @@
  *   belt idea build <id> [--dry-run] [--async] [--no-verify] | export [file] | import <file>
  *   belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
  *   belt output save <name> [file] | list | copy <name>
+ *   belt orchestrate plan|run|status|collect [--queue f] [--jobs N] [--dry-run] [--run id]
  *   belt json
  */
 import fs from "node:fs";
@@ -460,6 +461,11 @@ const commands = {
     const r = spawnSync(process.execPath, [path.join(lib.HUB, "scripts", "belt-add.mjs"), ...args], { stdio: "inherit" });
     process.exitCode = r.status ?? 1;
   },
+  orchestrate(args) {
+    // thin passthrough (belt_add precedent): the pool lives in scripts/orchestrate.mjs
+    const r = spawnSync(process.execPath, [path.join(lib.HUB, "scripts", "orchestrate.mjs"), ...args], { stdio: "inherit" });
+    process.exitCode = r.status ?? 1;
+  },
   serve() {
     // foreground dashboard — Ctrl+C to stop
     const r = spawnSync(process.execPath, [path.join(lib.HUB, "serve.mjs")], { stdio: "inherit" });
@@ -582,6 +588,7 @@ usage:
   belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
   belt output save <name> [file] | list | copy <name>
   belt add <path> [--id slug] [--port N] [--write]  :: draft a manifest for a new project
+  belt orchestrate plan|run|status|collect [--queue f] [--jobs N] [--dry-run] [--run id]  :: queue-driven worker pool
   belt serve   :: web dashboard on :4810 (foreground)
   belt test [<id>|--all] :: self-test, one tool's suite, or all suites
   belt json`); process.exitCode = 1; } // unknown command is an error, not a success

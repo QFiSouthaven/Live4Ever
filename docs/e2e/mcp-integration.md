@@ -62,7 +62,7 @@ Behavioral details worth knowing when integrating:
 
 ---
 
-## Tool catalog (23 tools)
+## Tool catalog (24 tools)
 
 Required params in **bold**; everything else is optional. Behaviors verified
 against the `TOOLS` array and the `lib.mjs` functions each handler calls.
@@ -93,6 +93,12 @@ against the `TOOLS` array and the `lib.mjs` functions each handler calls.
 |---|---|---|
 | `belt_route` | **`wish`**, `useLlm` (default true) | Route a free-form wish to the best tool. LLM-assisted pick validated against the catalog; deterministic lexical scoring is the fallback (and what `useLlm: false` forces). Returns `{ tool, why, method, ranked }` where `method` is `llm` / `lexical` / `lexical-fallback` / `llm-none`. Never throws. |
 | `belt_do` | **`wish`**, `dryRun`, `autoBuild` | One-shot wish → route → act. A `drive-app-builder` pick creates an idea (`autoBuild: true` also runs build + compile-verify now — long); any other pick returns the tool + why + a ready `belt call` hint for the harness to execute. `dryRun` previews without acting. |
+
+### Orchestrator pool
+
+| Tool | Params | Behavior |
+|---|---|---|
+| `belt_orchestrate` | **`action`** (`plan`\|`run`\|`status`\|`collect`), `queue` (path to queue JSON), `runId`, `jobs`, `dryRun` | Queue-driven worker pool: spawn N headless `claude -p` workers from a queue file. `plan` validates + prints the resolved argv (spawns nothing); `run` validates the queue synchronously, then hands the pool to a **detached supervisor** and returns `{ runId }` promptly — workers keep running for minutes-to-hours; watch with `status`. `collect` gathers the verification inputs (per-task state, exit, report tail, `git diff --stat`). `dryRun: true` previews without spawning. Same surface as `belt orchestrate`. |
 
 ### LLM
 
