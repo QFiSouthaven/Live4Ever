@@ -107,9 +107,31 @@ all 200 line citations verified
 ```
 
 ```
+$ git show --stat --oneline HEAD
+2499f3f feat(ui): backends tab — Source column, remove act, scan busy label
+ test/ui-backends.test.mjs | 161 ++++++++++++++++++++++++++++++++++++++++++++++
+ ui/tabs/backends.mjs      |  34 ++++++++--
+ w-report-backends.md      | 133 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 321 insertions(+), 7 deletions(-)
+
 $ git diff --stat cea97b1..HEAD
-<pasted after the commit — see below>
+ test/ui-backends.test.mjs | 161 ++++++++++++++++++++++++++++++++++++++++++++++
+ ui/tabs/backends.mjs      |  34 ++++++++--
+ w-report-backends.md      | 133 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 321 insertions(+), 7 deletions(-)
 ```
+
+Only the three owned files are in the diff. Not pushed, per the brief.
+
+**Working-tree noise that is NOT mine (left uncommitted):** after the mandated
+suite run, `git status` also showed `store/ideas.json` and `store/memory.jsonl`
+as modified. `ideas.json` is a pure LF→CRLF autocrlf artifact (empty `numstat`);
+`memory.jsonl` gained two `kind:"do-dispatch"` lines written by `belt.test.mjs`'s
+doWish dry-run tests at 09:10:43/09:10:45, which run against the hub store
+because `L4E_STORE_DIR` is unset for that suite. I staged only my own three
+paths, so neither landed in the commit — whoever merges should decide whether the
+suite belongs on an isolated store (that is a `test/` concern, outside my
+ownership).
 
 ## Contract gaps / notes found (not fixed — read-only for me)
 
