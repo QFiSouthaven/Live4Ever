@@ -66,7 +66,8 @@ Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
 
 ### Global API rules
 
-Every response is JSON (`Cache-Control: no-store`). Errors use one envelope:
+Every response except the `/api/events` stream is JSON (`Cache-Control:
+no-store`). Errors use one envelope:
 
 ```json
 { "ok": false, "message": "what went wrong" }
@@ -101,6 +102,7 @@ allowlisted Host/Origin (403) — the S1 gate runs before routing.
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
 | GET | `/api/state` | — | `200` state object (below) | `401`/`403`/`500` |
+| GET | `/api/events` | — (**SSE**, not the envelope) | `200` `text/event-stream`: `hello` frame on connect, `event: changed` + `data: {"what":"<tag>","at":"…"}` per mutation, `: ping` comment every 25 s | `401`/`403` (the S1 gate runs first); `405` non-GET; `503` client table full (32 streams) |
 | POST | `/api/start` | `{id}` | `200 {ok:true, message, pid?, open?, logPath?}` | `400` missing id / unknown tool / no run cmd / path missing. "already listening" is `200 ok:true` |
 | POST | `/api/stop` | `{id}` | `200 {ok:true, message}` | `400` missing id / not tracked / taskkill failed / pid recycled (record cleared, process untouched) |
 | POST | `/api/start-all` | — (empty `{}` fine) | `200 {ok:true, results:[{id, ok, message}]}` — one entry per tool with a run cmd | — |
@@ -114,6 +116,24 @@ allowlisted Host/Origin (403) — the S1 gate runs before routing.
 | GET | `/api/backends` | — | `200 {ok:true, backends:[…]}` — registry listing, remote keys redacted | `401`/`403` |
 | POST | `/api/backends-approve` / `-disable` / `-remove` | `{id}` | `200 {ok:true, backend}` (redacted) | `400` missing id; `404` no such backend |
 | POST | `/api/backends-scan` | `{approve?}` | `200 {ok:true, scanned, found, results:[…]}` — LAN sweep for OpenAI-compatible servers (private space only; `approve:true` auto-admits new private hits) | `409` a scan is already running (single-flight) |
+
+**`GET /api/events` — the SSE push channel.** The one non-JSON route, and the
+one `/api/*` path not in the `API` Map (`serve.mjs:213`): it passes the same S1
+gate, then hands the socket to `addClient` (`serve.mjs:442`) and answers a raw
+`text/event-stream` — `hello` on connect, a `: ping` comment every 25 s, and one
+`changed` frame per mutation. The tags are the mutating routes' names (`start`,
+`stop`, `start-all`, `stop-all`, `idea`, `idea-status`, `idea-build`, `remember`,
+`backends-approve`/`-disable`/`-remove`, `backends-scan`, `logic-wish`), declared
+as a `push` field on their `API` entries and broadcast **after** that route's own
+response has been handed off (`serve.mjs:450`), so a page reacting to a push can
+never fetch state ahead of its own POST; a background build pushes `idea-build`
+again when it reaches its terminal phase. Client table, frames and the ping live
+in `sse.mjs`. The dashboard reads the stream with `fetch` + a body reader
+(EventSource cannot send `x-belt-token`), refreshes on every `changed`, and slows
+its poll from 5 s to 30 s **only while the stream is connected** — SSE is an
+optimization, never a dependency: with the stream dead (or the browser too old to
+stream) the page is exactly as live as it was before, and reconnects with 1 s→30 s
+backoff.
 
 **`POST /connect/backend` — the halogen connection point (pre-gate).** This is
 the one API route NOT under the S1 gate (`serve.mjs:362`): remote LLM servers
@@ -226,7 +246,7 @@ Notes:
 
 The first face of the Logic layer: a second page (`buildLogicPage`,
 ui/logic-page.mjs:10) served by the same dispatch and the same header set as `/`
-(`HTML_HEADERS`, serve.mjs:366) — `text/html`, `Cache-Control: no-store`,
+(`HTML_HEADERS`, serve.mjs:378) — `text/html`, `Cache-Control: no-store`,
 `X-Frame-Options: DENY`, and the nonce CSP. Like `/` it is **not** token-gated
 (a browser navigates to it; the token gate covers `/api/*` only), but the Host
 and Origin gates still run first (foreign `Host` → `403`), and its inline

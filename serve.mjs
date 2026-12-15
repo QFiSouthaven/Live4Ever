@@ -6,6 +6,7 @@
  * GET  /  |  /logic       self-contained HTML pages (inline CSS/JS, no CDNs), assembled by ui/ at
  *                         startup — / is the tabbed dashboard, /logic the neon-bar Logic-layer face
  * GET  /api/state         everything the page shows, as JSON
+ * GET  /api/events        SSE push channel (token-gated, raw event stream — not the JSON envelope)
  * POST /api/start         {id}
  * POST /api/stop          {id}
  * POST /api/start-all     — start every tool that has a run cmd
@@ -40,6 +41,7 @@ import {
 } from "./lib.mjs";
 import { buildPage } from "./ui/page.mjs";
 import { buildLogicPage } from "./ui/logic-page.mjs";
+import { addClient, broadcast } from "./sse.mjs";
 
 const HOST = "127.0.0.1";
 // a non-integer/out-of-range PORT made listen() throw synchronously (raw
@@ -202,34 +204,38 @@ function readJsonBody(req) {
   });
 }
 
-// The whole API surface in one table: method + run(body, {pathname}). A Map,
-// not an object — "/api/constructor" must not resolve to Object.prototype.
+// The whole API surface in one table: method + run(body, {pathname}) + an
+// optional `push` tag. A route with a push tag broadcasts `event: changed`
+// (that tag) to every live SSE client AFTER its own response bytes are handed
+// off — see the request handler — so a page reacting to the push can never
+// refresh state before its own POST has landed. A Map, not an object —
+// "/api/constructor" must not resolve to Object.prototype.
 const API = new Map([
   ["/api/state", { method: "GET", run: async () => raw(200, await buildState()) }],
   ["/api/backends", { method: "GET", run: () => ok({ backends: loadBackends().backends.map(redactBackend) }) }],
-  ["/api/start", { method: "POST", run: async (b) => {
+  ["/api/start", { method: "POST", push: "start", run: async (b) => {
     const id = needStr(b.id, "id");
     const r = await startTool(id);
     log(`POST /api/start ${id} -> ${r.message}`);
     return raw(r.ok ? 200 : 400, r);
   } }],
-  ["/api/stop", { method: "POST", run: async (b) => {
+  ["/api/stop", { method: "POST", push: "stop", run: async (b) => {
     const id = needStr(b.id, "id");
     const r = await stopTool(id);
     log(`POST /api/stop ${id} -> ${r.message}`);
     return raw(r.ok ? 200 : 400, r);
   } }],
-  ["/api/start-all", { method: "POST", run: async () => {
+  ["/api/start-all", { method: "POST", push: "start-all", run: async () => {
     const results = await startAll();
     log(`POST /api/start-all -> ${results.length} result(s)`);
     return ok({ results });
   } }],
-  ["/api/stop-all", { method: "POST", run: async () => {
+  ["/api/stop-all", { method: "POST", push: "stop-all", run: async () => {
     const results = await stopAll();
     log(`POST /api/stop-all -> ${results.length} result(s)`);
     return ok({ results });
   } }],
-  ["/api/idea", { method: "POST", run: (b) => {
+  ["/api/idea", { method: "POST", push: "idea", run: (b) => {
     const title = needStr(b.title, "title");
     const idea = addIdea({
       title,
@@ -243,7 +249,7 @@ const API = new Map([
     log(`POST /api/idea -> ${idea.id}: ${idea.title}`);
     return raw(201, { ok: true, idea });
   } }],
-  ["/api/idea-status", { method: "POST", run: (b) => {
+  ["/api/idea-status", { method: "POST", push: "idea-status", run: (b) => {
     const id = nonEmptyStr(b.id), status = nonEmptyStr(b.status);
     if (!id || !status) return bad("missing id or status");
     if (!isIdeaStatus(status)) return bad(`status must be one of: ${IDEA_STATUSES.join(", ")}`);
@@ -252,7 +258,7 @@ const API = new Map([
     log(`POST /api/idea-status ${id} -> ${idea.status}`);
     return ok({ idea });
   } }],
-  ["/api/idea-build", { method: "POST", run: (b) => {
+  ["/api/idea-build", { method: "POST", push: "idea-build", run: (b) => {
     const id = needStr(b.id, "id");
     const idea = loadIdeas().ideas.find((x) => x.id === id);
     if (!idea) return notFound(`no idea with id "${id}"`); // 404, consistent with idea-status/backends
@@ -280,9 +286,12 @@ const API = new Map([
     // Fire-and-forget: a real build takes minutes (builder auto-start + long
     // POST + optional verify job). The page learns the outcome via the 5s
     // /api/state refresh.
+    // The terminal phase lands here (buildIdea owns the intermediate phase
+    // writes in lib/ideas, which this file doesn't touch) — push it so the page
+    // learns "built"/"failed" without waiting for a poll.
     Promise.resolve(buildIdea(id, { dryRun, verify }))
-      .then((r) => log(`build ${id}${dryRun ? " (dry-run)" : ""} -> ${r.ok ? "ok" : "FAILED: " + r.message}`))
-      .catch((e) => log(`build ${id} threw: ${e.message || e}`));
+      .then((r) => { log(`build ${id}${dryRun ? " (dry-run)" : ""} -> ${r.ok ? "ok" : "FAILED: " + r.message}`); broadcast("idea-build", { id }); })
+      .catch((e) => { log(`build ${id} threw: ${e.message || e}`); broadcast("idea-build", { id }); });
     log(`POST /api/idea-build ${id}${dryRun ? " (dry-run)" : ""} -> started`);
     return ok({ started: true, ...(dryRun ? { dryRun: true } : {}) });
   } }],
@@ -298,23 +307,23 @@ const API = new Map([
       return raw(200, r); // doWish result passes through verbatim
     });
   } }],
-  ["/api/backends-scan", { method: "POST", run: (b) => flight("scan", "a scan is already running", async () => {
+  ["/api/backends-scan", { method: "POST", push: "backends-scan", run: (b) => flight("scan", "a scan is already running", async () => {
     const approve = asBool(b.approve);
     const r = await scanNetwork({ approve });
     if (!r.ok) return bad(r.message);
     log(`POST /api/backends-scan -> scanned ${r.scanned}, found ${r.results.length}${approve ? " (auto-approve private)" : ""}`);
     return ok({ scanned: r.scanned, found: r.results.length, results: r.results, message: `scanned ${r.scanned} endpoints, found ${r.results.length}` });
   }) }],
-  ["/api/backends-approve", { method: "POST", run: (b, { pathname }) => backendMutation(pathname, b) }],
-  ["/api/backends-disable", { method: "POST", run: (b, { pathname }) => backendMutation(pathname, b) }],
-  ["/api/backends-remove", { method: "POST", run: (b, { pathname }) => backendMutation(pathname, b) }],
-  ["/api/remember", { method: "POST", run: (b) => {
+  ["/api/backends-approve", { method: "POST", push: "backends-approve", run: (b, { pathname }) => backendMutation(pathname, b) }],
+  ["/api/backends-disable", { method: "POST", push: "backends-disable", run: (b, { pathname }) => backendMutation(pathname, b) }],
+  ["/api/backends-remove", { method: "POST", push: "backends-remove", run: (b, { pathname }) => backendMutation(pathname, b) }],
+  ["/api/remember", { method: "POST", push: "remember", run: (b) => {
     const text = needStr(b.text, "text");
     const r = remember(text, "dashboard", { actor: "dashboard" });
     log(`POST /api/remember -> ${text.slice(0, 80)}`);
     return ok(r);
   } }],
-  ["/api/logic-wish", { method: "POST", run: (b) => {
+  ["/api/logic-wish", { method: "POST", push: "logic-wish", run: (b) => {
     const wish = needStr(b.wish, "wish");
     // Same single-flight shape as /api/do: one progression at a time (the loop
     // is LLM-heavy and its passes write one shared step graph).
@@ -355,7 +364,10 @@ async function handleApi(method, pathname, req) {
     }
     b = await readJsonBody(req);
   }
-  return route.run(b, { pathname, req });
+  const r = await route.run(b, { pathname, req });
+  // Carry the route's SSE tag out to the request handler, which broadcasts once
+  // the response bytes have been handed off (never before — see the /api/ block).
+  return route.push ? { ...r, push: route.push } : r;
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -421,9 +433,22 @@ const server = http.createServer(async (req, res) => {
       return res.end(pathname === "/logic" ? LOGIC_PAGE : PAGE);
     }
     if (pathname === "/favicon.ico") { res.writeHead(204); return res.end(); }
+    // SSE push channel: gated like every other /api/* path (the token check ran
+    // above), but NOT part of the API Map — the response is a raw event stream,
+    // not the JSON envelope. Client table, frames and the 25 s ping live in
+    // sse.mjs; the page treats the stream as an optimization, never a dependency.
+    if (pathname === "/api/events") {
+      if (req.method !== "GET") return sendJson(res, 405, { ok: false, message: "use GET /api/events" }, { Allow: "GET" });
+      if (!addClient(res)) return sendJson(res, 503, { ok: false, message: "too many dashboard streams are already open" });
+      return;
+    }
     if (pathname.startsWith("/api/")) {
       const r = await handleApi(req.method, pathname, req);
-      return sendJson(res, r.status, r.body, r.headers);
+      sendJson(res, r.status, r.body, r.headers);
+      // Push AFTER the response is on its way: a dashboard reacting to
+      // "changed" can then never fetch fresh state before its own POST landed.
+      if (r.push) broadcast(r.push);
+      return;
     }
     sendJson(res, 404, { ok: false, message: "not found" });
   } catch (e) {
