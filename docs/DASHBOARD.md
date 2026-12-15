@@ -20,33 +20,45 @@ stops it; tools it started keep running (same as `belt start`).
 
 ## The page
 
-Single self-contained HTML file (inline CSS/JS, no CDNs), dark by default with
-a light mode via `prefers-color-scheme`. Auto-refreshes every 5 s by polling
-`/api/state` (paused while the tab is hidden). The page embeds the boot token
+A tabbed single page assembled at startup by the `ui/` modules (see
+[`UI-CONTRACT.md`](UI-CONTRACT.md) for the tab contract) — still one
+self-contained HTML file (inline CSS/JS, no CDNs), dark by default with a
+light mode via `prefers-color-scheme`. A sticky nav switches tabs via
+`#hash` deep-links (`#tools`, `#ideas`, …); each tab carries a badge when it
+has news (running tools, open ideas, pending backends, failing doctor
+checks). Auto-refreshes every 5 s by polling `/api/state` (paused while the
+tab is hidden; only the active tab re-renders). The page embeds the boot token
 and sends it on every fetch; if serve restarts (tokens are per-startup) the
 401 is surfaced as a red "dashboard restarted — reload the page (F5)" banner
-instead of a silent failure. Shows:
+and polling stops instead of spamming. A **hints** toggle (persisted in
+localStorage) reveals per-section guidance lines on every tab. Tabs:
 
-- **Header** — "start all" / "stop all" buttons beside the updated stamp; they
-  POST `/api/start-all` / `/api/stop-all`, toast a summary ("started 5,
-  skipped 2" / "stopped N"), then refresh.
-- **LLM backends** — LM Studio / Ollama up-or-down chips with probe detail, plus
-  the halogen **registry** table below them (state pill, baseUrl, model count,
-  approve/disable buttons) and a **scan LAN** button that runs
-  `POST /api/backends-scan` to auto-discover local OpenAI-compatible servers.
+- **Overview** — wish box (POSTs `/api/do`, the wish→route→idea path) plus a
+  status strip (tools running, backends up, doctor, pending backends, open
+  ideas).
 - **Tools** — one card per registered tool (id, status, port, summary, health
   detail) with Start/Stop buttons wired to `belt`'s own start/stop logic.
+- **Ideas** — the idea pipeline (title, status, complexity, ETA) with build /
+  "mark built" buttons per open idea; built ideas dim and sink to the bottom.
+- **Logic** — the Logic layer; currently links out to the standalone neon-bar
+  page at `/logic` (that route stays).
+- **Memory** — tail of `store/memory.jsonl` (newest first) plus a one-line
+  "remember something" box.
+- **Outputs** — contents of `store/outputs/`.
+- **Backends** — LM Studio / Ollama up-or-down chips with probe detail, plus
+  the halogen **registry** table (state pill, baseUrl, model count,
+  approve/disable buttons) and a **scan LAN** button that runs
+  `POST /api/backends-scan` to auto-discover local OpenAI-compatible servers.
 - **Doctor** — `belt doctor` checks per tool, kept quiet when healthy: one
   muted line (`doctor: 8/8 ok`) if everything passes, plus a red line per
   failing tool listing its issues (missing path/node_modules/.venv/env file;
   a port conflict is suppressed only when the belt itself owns the port (live
   tracked pid in `store/runtime.json`) — a foreign squatter keeps the conflict
   visible even though the port looks open).
-- **Ideas** — the idea pipeline (title, status, complexity, ETA) with a
-  "mark built" button per open idea; built ideas dim and sink to the bottom.
-- **Memory** — tail of `store/memory.jsonl` (newest first) plus a one-line
-  "remember something" box.
-- **Outputs** — contents of `store/outputs/`.
+
+The header carries "start all" / "stop all" beside the updated stamp; they
+POST `/api/start-all` / `/api/stop-all`, toast a summary ("started 5,
+skipped 2" / "stopped N"), then refresh.
 
 ## JSON API
 

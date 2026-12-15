@@ -85,7 +85,9 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
   `logs/` (captured stdout/stderr of belt-started tools).
-- `serve.mjs` — web dashboard on :4810 (`node serve.mjs`). JSON API:
+- `serve.mjs` — web dashboard on :4810 (`node serve.mjs`); the tabbed page is
+  assembled by `ui/` modules (`ui/page.mjs` + `ui/tabs/<id>.mjs`, frozen contract in
+  `docs/UI-CONTRACT.md` — shell/styles/page are foundation-owned, tabs own their file). JSON API:
   `GET /api/state`; `POST /api/start|stop|start-all|stop-all|idea|idea-status|
   idea-build|remember|logic-wish|backends-approve|backends-disable|backends-remove|backends-scan`,
   plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
@@ -111,7 +113,8 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
   (every command/flag), `core-internals.md` (lib/* flows + accepted security
   residuals), `mcp-integration.md`
   (all 23 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
-  (HTTP API + store formats), `runbook.md` (ops/troubleshooting). After editing
+  (HTTP API + store formats), `runbook.md` (ops/troubleshooting); `docs/UI-CONTRACT.md`
+  (the frozen tab/shell contract for the dashboard frontend). After editing
   any doc with `file.mjs:NNN` citations, run `node scripts/check-doc-refs.mjs` —
   it verifies every citation's target line actually contains the symbol cited.
 

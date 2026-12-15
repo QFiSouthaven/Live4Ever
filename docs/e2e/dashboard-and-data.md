@@ -50,8 +50,8 @@ Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
   at build time and sent on every fetch, so a normal browser session never
   sees the 401. For the visual tour see [../DASHBOARD.md](../DASHBOARD.md) —
   this document covers the API contract.
-- **The Logic page** (`GET /logic`) is a second inline template (`LOGIC_PAGE`,
-  serve.mjs:825) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:409)
+- **The Logic page** (`GET /logic`) is a second page (`buildLogicPage`,
+  ui/logic-page.mjs:10) served by the same dispatch as `/` (serve.mjs:421)
   with the same headers and the same embedded token/nonce. It is the first face
   of the Logic layer — see [`GET /logic`](#get-logic--the-neon-bar-page) below.
 - **Security headers on `/` and `/logic`**: `X-Frame-Options: DENY` +
@@ -84,7 +84,7 @@ Every response is JSON (`Cache-Control: no-store`). Errors use one envelope:
 | Non-object JSON body (`null`, `5`, `"x"`) | treated as `{}` (empty body) |
 | Unhandled server error | `500` — body is generic (`"internal error — see the serve console"`); internals (paths, stack fragments) go only to the server console, never on the wire. 4xx validation messages stay specific — they are deliberate feedback |
 
-The route table is exact — the `API` Map (`serve.mjs:195`) holds every endpoint
+The route table is exact — the `API` Map (`serve.mjs:207`) holds every endpoint
 with its method; anything else is 404, a known path with the wrong method is
 405. POST routes: `/api/start`, `/api/stop`, `/api/start-all`, `/api/stop-all`,
 `/api/idea`, `/api/idea-status`, `/api/idea-build`, `/api/do`, `/api/remember`,
@@ -224,9 +224,9 @@ Notes:
 
 ### `GET /logic` — the neon-bar page
 
-The first face of the Logic layer: a second inline template (`LOGIC_PAGE`,
-serve.mjs:825) served by the same dispatch and the same header set as `/`
-(`HTML_HEADERS`, serve.mjs:354) — `text/html`, `Cache-Control: no-store`,
+The first face of the Logic layer: a second page (`buildLogicPage`,
+ui/logic-page.mjs:10) served by the same dispatch and the same header set as `/`
+(`HTML_HEADERS`, serve.mjs:366) — `text/html`, `Cache-Control: no-store`,
 `X-Frame-Options: DENY`, and the nonce CSP. Like `/` it is **not** token-gated
 (a browser navigates to it; the token gate covers `/api/*` only), but the Host
 and Origin gates still run first (foreign `Host` → `403`), and its inline

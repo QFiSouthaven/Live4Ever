@@ -487,7 +487,7 @@ line onward, and an unchained line inside the chain region is a hole
 (lib/memory.mjs:80-85). Text is capped at `MEMORY_MAX_LEN` 8000 chars
 (lib/memory.mjs:19, 29-30) so one pathological line can't bloat the log;
 `actor` records who wrote the line — `cli` (belt.mjs:419), `mcp`
-(mcp/belt-mcp.mjs:83), `dashboard` (serve.mjs:301), or `auto` for
+(mcp/belt-mcp.mjs:83), `dashboard` (serve.mjs:313), or `auto` for
 belt-internal events.
 
 Then it *best-effort mirrors* into the P0 Root Memory Hub: read
@@ -545,7 +545,7 @@ so a hermetic test sets the env and spawns a child process — the real
 | env var | redirects | import warning? |
 |---|---|---|
 | `L4E_TOOLS_DIR` | tool registry dir (lib/paths.mjs:14) | **yes** (lib/paths.mjs:23-24) |
-| `L4E_STORE_DIR` | all stores: ideas/memory/runtime/logs/outputs/logic + dashboard.token (`STORE` at lib/paths.mjs:15, token written by serve.mjs:55; `LOGIC_FILE` at lib/paths.mjs:21) | **yes** |
+| `L4E_STORE_DIR` | all stores: ideas/memory/runtime/logs/outputs/logic + dashboard.token (`STORE` at lib/paths.mjs:15, token written by serve.mjs:58; `LOGIC_FILE` at lib/paths.mjs:21) | **yes** |
 | `L4E_P0_MEMORY` | P0 mirror target instead of `E:\P0\memory.json` (lib/paths.mjs:32) | **yes** |
 | `L4E_BACKUP_DIR` | `belt backup` output root (lib/tools.mjs:429) | silent |
 | `L4E_LMSTUDIO_BASE` | `LMSTUDIO_BASE` + `BACKENDS` probe (lib/paths.mjs:27, 37) | silent |
@@ -602,13 +602,15 @@ passes a four-stage gate (serve.mjs:311-319, 173-176):
    built from the effective port (serve.mjs:63, 314-315). Kills DNS rebinding:
    a rebinding attack arrives with the hostile hostname in `Host`. 403.
 2. **Origin allowlist** — a present `Origin` must be `http://127.0.0.1:<port>`
-   or `http://localhost:<port>` (serve.mjs:64, 316-317). 403.
+   or `http://localhost:<port>` (serve.mjs:71-72, 412-414). 403.
 3. **Token** — `x-belt-token` must match a per-startup CSPRNG hex
-   (`crypto.randomBytes(32)`, serve.mjs:51) written to `STORE/dashboard.token`
+   (`crypto.randomBytes(32)`, serve.mjs:59) written to `STORE/dashboard.token`
    at boot (gitignored) and interpolated into the page's script
-   (serve.mjs:517, 624). If the token file can't be written, serve refuses to
-   start — no fail-open fallback (serve.mjs:52-60). A tab loaded before a serve
-   restart holds a stale token: 401 plus a reload banner (serve.mjs:627).
+   (`shellClient` at ui/shell.mjs:41, `buildLogicPage` at ui/logic-page.mjs:10).
+   If the token file can't be written, serve refuses to
+   start — no fail-open fallback (serve.mjs:60-69). A tab loaded before a serve
+   restart holds a stale token: 401 plus a reload banner (`markStale` in
+   ui/shell.mjs:71).
 4. **Content-type** — POSTs must be `application/json` (serve.mjs:173-176): a
    hostile page can form-POST with a "simple" content type and no preflight;
    forcing JSON makes the browser preflight, which a foreign origin can't
