@@ -223,7 +223,8 @@ async function cmdRun(opts) {
     if (!RUN_ID_RE.test(opts.runId)) fail(`--run-id must match ${RUN_ID_RE} (no path separators)`);
     runId = opts.runId;
   } else {
-    runId = `${slug(Q.q.id)}-${nowIso().slice(0, 19).replace(/[:T]/g, "-")}`;
+    // no queue id → name the run after the queue FILE, not "undefined"
+    runId = `${slug(Q.q.id ?? path.basename(Q.p, ".json"))}-${nowIso().slice(0, 19).replace(/[:T]/g, "-")}`;
   }
   const runDir = path.join(ORCH_DIR, runId);
   if (fs.existsSync(runDir)) fail(`run dir already exists: ${runDir} — pick another --run-id`);

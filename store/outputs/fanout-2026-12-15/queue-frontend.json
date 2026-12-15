@@ -1,0 +1,15 @@
+{
+  "workerCmd": ["claude"],
+  "defaults": { "model": "sonnet", "budgetUsd": 5 },
+  "tasks": [
+    { "name": "overview", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-overview.md", "branch": "fanout2/w-overview", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-overview", "owns": ["ui/tabs/overview.mjs", "test/ui-overview.test.mjs", "w-report-overview.md"] },
+    { "name": "tools", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-tools.md", "branch": "fanout2/w-tools", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-tools", "owns": ["ui/tabs/tools.mjs", "test/ui-tools.test.mjs", "w-report-tools.md"] },
+    { "name": "ideas", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-ideas.md", "branch": "fanout2/w-ideas", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-ideas", "owns": ["ui/tabs/ideas.mjs", "test/ui-ideas.test.mjs", "w-report-ideas.md"] },
+    { "name": "backends", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-backends.md", "branch": "fanout2/w-backends", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-backends", "owns": ["ui/tabs/backends.mjs", "test/ui-backends.test.mjs", "w-report-backends.md"] },
+    { "name": "memory", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-memory.md", "branch": "fanout2/w-memory", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-memory", "owns": ["ui/tabs/memory.mjs", "test/ui-memory.test.mjs", "w-report-memory.md"] },
+    { "name": "outputs", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-outputs.md", "branch": "fanout2/w-outputs", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-outputs", "owns": ["ui/tabs/outputs.mjs", "test/ui-outputs.test.mjs", "w-report-outputs.md"] },
+    { "name": "doctor", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-doctor.md", "branch": "fanout2/w-doctor", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-doctor", "owns": ["ui/tabs/doctor.mjs", "test/ui-doctor.test.mjs", "w-report-doctor.md"] },
+    { "name": "logic", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-logic.md", "branch": "fanout2/w-logic", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-logic", "budgetUsd": 8, "owns": ["ui/tabs/logic.mjs", "ui/logic-view.mjs", "ui/logic-page.mjs", "test/ui-logic.test.mjs", "w-report-logic.md"] },
+    { "name": "sse", "brief": "C:/Users/Falki/Documents/Live4Ever/store/outputs/fanout-2026-12-15/briefs/W-sse.md", "branch": "fanout2/w-sse", "cwd": "C:/Users/Falki/Documents/fanout-2026-12-15/w-sse", "budgetUsd": 8, "owns": ["sse.mjs", "serve.mjs", "ui/shell.mjs", "test/sse.test.mjs", "docs/e2e/dashboard-and-data.md", "w-report-sse.md"] }
+  ]
+}
