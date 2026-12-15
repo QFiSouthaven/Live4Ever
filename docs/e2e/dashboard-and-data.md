@@ -50,7 +50,11 @@ Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
   at build time and sent on every fetch, so a normal browser session never
   sees the 401. For the visual tour see [../DASHBOARD.md](../DASHBOARD.md) —
   this document covers the API contract.
-- **Security headers on `/`**: `X-Frame-Options: DENY` +
+- **The Logic page** (`GET /logic`) is a second inline template (`LOGIC_PAGE`,
+  serve.mjs:745) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:353)
+  with the same headers and the same embedded token/nonce. It is the first face
+  of the Logic layer — see [`GET /logic`](#get-logic--the-neon-bar-page) below.
+- **Security headers on `/` and `/logic`**: `X-Frame-Options: DENY` +
   `Content-Security-Policy: default-src 'none'; script-src 'nonce-…';
   style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'`.
   The inline script carries a **per-startup nonce** — `'unsafe-inline'` for
@@ -80,11 +84,11 @@ Every response is JSON (`Cache-Control: no-store`). Errors use one envelope:
 | Non-object JSON body (`null`, `5`, `"x"`) | treated as `{}` (empty body) |
 | Unhandled server error | `500` — body is generic (`"internal error — see the serve console"`); internals (paths, stack fragments) go only to the server console, never on the wire. 4xx validation messages stay specific — they are deliberate feedback |
 
-The POST allowlist is exact — these nine paths and nothing else:
+The POST allowlist is exact — these ten paths and nothing else:
 `/api/start`, `/api/stop`, `/api/start-all`, `/api/stop-all`, `/api/idea`,
-`/api/idea-status`, `/api/idea-build`, `/api/do`, `/api/remember`
-(`POST_ROUTES`, serve.mjs:130). `GET /api/state` is handled before the
-allowlist.
+`/api/idea-status`, `/api/idea-build`, `/api/do`, `/api/remember`,
+`/api/logic-wish` (`POST_ROUTES`, serve.mjs:130). `GET /api/state` is handled
+before the allowlist.
 
 ### Endpoint reference
 
@@ -103,6 +107,7 @@ allowlisted Host/Origin (403) — the S1 gate runs before routing.
 | POST | `/api/idea-build` | `{id, dryRun?, verify?}` | `200 {ok:true, started:true}` (+`dryRun:true`) — build runs in background | `400` missing/unknown id, already built, builder unregistered; `409` build in flight |
 | POST | `/api/do` | `{wish, dryRun?}` | `200` doWish result (below) — can take ~10 s (LLM routing) | `400` missing/blank wish; `409` another `/api/do` already running (single-flight) |
 | POST | `/api/remember` | `{text}` | `200 {ok:true, mirrored}` (logged as `by:"dashboard"`, `actor:"dashboard"`) | `400` missing/blank text |
+| POST | `/api/logic-wish` | `{wish}` | `200` progression contract (below) — can take a while (LLM passes) | `400` missing/blank wish; `409` another `/api/logic-wish` already running (single-flight) |
 
 Input coercion runs through the shared guards in `lib/validate.mjs` — the
 **same** functions the MCP server and the CLI use (they used to be hand-rolled
@@ -132,6 +137,10 @@ per front-end and drifted; one implementation now, imported through the
   is already running — one wish at a time"}`. The guard is process-local to
   serve.mjs — CLI and MCP bypass it (documented residual); it clears in a
   `finally`, so a throwing `doWish` can't wedge it.
+- `/api/logic-wish` has its **own** single-flight guard (`logicWishInflight`,
+  serve.mjs:129, 296, 306): a `/api/do` and a progression are different work and
+  must not block each other, but two progressions at once would interleave
+  writes to one step graph. Same process-local caveat, same `finally`-clear.
 
 ### `GET /api/state` shape
 
@@ -192,6 +201,70 @@ Notes:
 `dryRun:true` routes only (no idea created) and adds `"dryRun": true`.
 `routed.method` is one of `llm`, `llm-none`, `lexical`, `lexical-fallback`.
 
+### `GET /logic` — the neon-bar page
+
+The first face of the Logic layer: a second inline template (`LOGIC_PAGE`,
+serve.mjs:745) served by the same dispatch and the same header set as `/`
+(`HTML_HEADERS`, serve.mjs:319) — `text/html`, `Cache-Control: no-store`,
+`X-Frame-Options: DENY`, and the nonce CSP. Like `/` it is **not** token-gated
+(a browser navigates to it; the token gate covers `/api/*` only), but the Host
+and Origin gates still run first (foreign `Host` → `403`), and its inline
+`<script nonce="…">` carries the same per-startup nonce and embeds the same
+token for its own fetches. Zero dependencies: inline CSS/JS, one neon accent on
+a dark background, monospace, no external assets.
+
+The flow (operator mock `store/outputs/final-ui.png`):
+
+1. Wish in the search bar → the screen turns black.
+2. A neon bar appears at the bottom and glides to the top-left.
+3. While the wish is being researched the bar grows **requirement segments**.
+4. When the answer lands, the step-by-step guide renders as a **checklist** and
+   the bar stays top-left as the guide's rail — one segment per step, lit when
+   the step is done or is the one you may tick now, dim when locked or
+   invalidated.
+
+Client rules (enforced in the page — the server never sees a tick):
+
+- **Steps are not skippable.** Only the first step that is neither `done` nor
+  invalidated gets a checkbox; every later `pending` step renders without one,
+  with a `locked — finish step N first` note. Ticking is forward-only (a done
+  step's checkbox comes back disabled) and **client-side only** — the frozen
+  contract exposes no step-status route yet.
+- `status: null` means *invalidated by replan*: struck-through, that note, no
+  checkbox. `kind` renders as a `human`/`machine` badge, and `transcript[].stage`
+  values render as a small stage trail in the meta line.
+- **Mock path.** With no progression on record — or a reply carrying no steps —
+  the page renders a built-in mock that mirrors the stub contract field for
+  field, badged `mock`, so the guide is never blank.
+
+### `POST /api/logic-wish` — wish → step-guide
+
+Body `{wish}` (required string via `nonEmptyStr`, `400` on missing/blank),
+answered by `runWishProgression(wish, {useLlm:true})` (`runWishProgression`,
+serve.mjs:302) imported through the `lib.mjs` façade. The result is passed
+through **verbatim** — this is the FROZEN Logic contract
+(`lib/logic/progression.mjs`), so the page and any other consumer code against
+the same shape:
+
+```jsonc
+{ "ok": true, "wishId": "stub-1", "method": "stub",
+  "steps":     [ { "id": "s1", "title": "stub step", "kind": "human", "status": "pending" } ],
+  "transcript": [ { "stage": "envision", "prompt": "…", "response": "…", "at": "…" } ] }
+```
+
+- `kind` ∈ `human` | `machine`; `status` ∈ `pending` | `done` | `null`
+  (`null` = invalidated by replan); `message` is optional and carries failure
+  detail. `test/logic-ui.test.mjs` pins this shape as it crosses HTTP — a real
+  progression loop that changes it fails there, not in the UI.
+- The HTTP status is **200 even when `ok:false`** — the request succeeded and the
+  progression's own verdict rides in the body (same convention as `/api/do`).
+- Until the real loop lands, the stub answers with the canned one-step plan
+  above (`method:"stub"`) — which is exactly the page's mock path.
+- **Single-flight**: a concurrent POST gets
+  `409 {ok:false, message:"a /api/logic-wish is already running — one wish at a time"}`.
+- `transcript` is not trimmed on the way out (unlike `/api/state`, which strips
+  multi-MB build payloads) — a real progression's prompts go on the wire as-is.
+
 ### curl examples
 
 In PowerShell `curl` is an alias for `Invoke-WebRequest` — call **`curl.exe`**
@@ -224,6 +297,10 @@ curl.exe -X POST http://127.0.0.1:4810/api/idea-build  -H "Content-Type: applica
 # wish box and memory
 curl.exe -X POST http://127.0.0.1:4810/api/do       -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"wish\":\"a tiny coin-flip web app\"}'
 curl.exe -X POST http://127.0.0.1:4810/api/remember -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"text\":\"dashboard smoke test\"}'
+
+# Logic layer: the page (no token — it embeds its own) and the wish it posts
+curl.exe http://127.0.0.1:4810/logic
+curl.exe -X POST http://127.0.0.1:4810/api/logic-wish -H "Content-Type: application/json" -H "x-belt-token: $tok" -d '{\"wish\":\"run 4 miles, no stopping\"}'
 ```
 
 PowerShell-native alternative (no quoting gymnastics):
