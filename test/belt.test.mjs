@@ -1836,6 +1836,8 @@ test("llmChat refuses models the backend does not have (fake backends via seam)"
     `], {
       L4E_LMSTUDIO_BASE: `http://127.0.0.1:${lm.address().port}`,
       L4E_OLLAMA_BASE: `http://127.0.0.1:${oll.address().port}`,
+      // hermetic: empty store = no approved halogen rungs joining this ladder
+      L4E_STORE_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "l4e-llmempty-")),
     });
     assert.equal(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout.trim().split("\n").pop());
@@ -2138,6 +2140,11 @@ test("llmChat/ollamaChat survive garbage /v1/models payloads", async () => {
     `], {
       L4E_LMSTUDIO_BASE: `http://127.0.0.1:${lm.address().port}`,
       L4E_OLLAMA_BASE: `http://127.0.0.1:${oll.address().port}`,
+      // hermetic: an EMPTY store means the approved halogen registry cannot join
+      // the ladder — this test is about the garbage LM Studio/Ollama rungs only.
+      // (Without the seam, a live approved backend would answer and "ok" would
+      // be true for entirely the wrong reason.)
+      L4E_STORE_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "l4e-llmempty-")),
     });
     assert.equal(r.status, 0, `llmChat must resolve, not throw: ${r.stderr.slice(0, 300)}`);
     const out = JSON.parse(r.stdout.trim().split("\n").pop());

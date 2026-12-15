@@ -14,6 +14,8 @@ export const CSS = `
   --green:#3fb950; --red:#f47067; --amber:#d2a44a;
   --radius:12px; --radius-sm:8px;
   --shadow:0 1px 2px rgba(0,0,0,.3),0 4px 16px rgba(0,0,0,.18);
+  --ease-out:cubic-bezier(.22,1,.36,1); --ease-in:cubic-bezier(.55,0,1,.45);
+  --dur-fast:140ms; --dur-med:260ms;
 }
 @media (prefers-color-scheme: light){ :root{
   --bg:#f2f5f9; --panel:#ffffff; --panel2:#eaeef5; --border:#d6dde8; --border-hi:#aab8cf;
@@ -31,10 +33,13 @@ h1{margin:0;font-size:19px;letter-spacing:.01em}
 /* ---- nav: sticky tab bar, horizontal scroll on small screens ---- */
 nav{display:flex;gap:2px;align-items:stretch;overflow-x:auto;border-bottom:1px solid var(--border);
   background:var(--panel);padding:0 16px;position:sticky;top:0;z-index:5;box-shadow:var(--shadow)}
-nav a{padding:10px 14px;font-size:13px;color:var(--muted);text-decoration:none;
-  border-bottom:2px solid transparent;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+nav a{padding:10px 14px;font-size:13px;color:var(--muted);text-decoration:none;position:relative;
+  border-bottom:2px solid transparent;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;
+  transition:color var(--dur-fast) var(--ease-out)}
 nav a:hover{color:var(--text)}
-nav a.active{color:var(--text);border-bottom-color:var(--accent)}
+nav a.active{color:var(--text)}
+nav a.active::after{content:"";position:absolute;left:12px;right:12px;bottom:-1px;height:2px;
+  background:var(--accent);border-radius:2px;view-transition-name:nav-pill}
 .nbadge{font-size:10.5px;line-height:1;padding:2px 6px;border-radius:999px;background:var(--accent-soft);
   color:var(--accent);border:1px solid var(--accent)}
 nav .nav-tools{margin-left:auto;display:flex;gap:6px;align-items:center;padding:6px 0}
@@ -67,8 +72,10 @@ section h2 .hint{font-size:11.5px}
 .summary{margin:0;font-size:13.5px}
 .actions{margin-top:auto;padding-top:8px}
 .btn{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);
-  padding:5px 14px;font-size:13px;cursor:pointer;text-decoration:none;display:inline-block}
-.btn:hover{border-color:var(--accent)}
+  padding:5px 14px;font-size:13px;cursor:pointer;text-decoration:none;display:inline-block;
+  transition:transform var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out)}
+.btn:hover:not(:disabled){border-color:var(--accent);transform:translateY(-1px)}
+.btn:active:not(:disabled){transform:scale(.97)}
 .btn:disabled{opacity:.5;cursor:default}
 .btn.danger{color:var(--red)}
 .btn.small{padding:3px 10px;font-size:12px}
@@ -117,4 +124,26 @@ td.right,th.right{text-align:right}
 .toast.show{opacity:1;transform:none}
 .toast.ok{border-color:var(--green)}
 .toast.bad{border-color:var(--red)}
+/* ---- motion layer (eye-candy pass): micro-interactions, focus ring, data type ---- */
+.card,.stat{transition:transform var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out),box-shadow var(--dur-fast) var(--ease-out)}
+.card:hover,.stat:hover{transform:translateY(-2px);border-color:var(--border-hi)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+::selection{background:color-mix(in oklab,var(--accent) 35%,transparent)}
+input,textarea{caret-color:var(--accent)}
+table,.stat b{font-variant-numeric:tabular-nums}
+/* ---- View Transitions: tab crossfade + sliding nav pill (shell feature-detects) ---- */
+main{view-transition-name:main-content}
+@media (prefers-reduced-motion: no-preference){
+  ::view-transition-group(nav-pill){animation-duration:var(--dur-med);animation-timing-function:var(--ease-out)}
+  ::view-transition-old(nav-pill){display:none}
+  ::view-transition-new(nav-pill){animation:none;mix-blend-mode:normal}
+  ::view-transition-old(main-content){animation:vt-out var(--dur-fast) ease both}
+  ::view-transition-new(main-content){animation:vt-in var(--dur-med) var(--ease-out) both}
+}
+@keyframes vt-out{from{opacity:1}to{opacity:0;transform:translateY(-4px)}}
+@keyframes vt-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
+  nav a.active::after{view-transition-name:none}
+}
 `;

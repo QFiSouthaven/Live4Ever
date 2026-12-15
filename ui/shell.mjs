@@ -153,9 +153,20 @@ function activate(id){
     if (changed && t.onShow) t.onShow(L4E.state);
   }
 }
+function reducedMotion(){
+  return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
 function route(){
   var h = String(location.hash || '').replace(/^#/, '');
-  activate(h || 'overview');
+  var id = h || 'overview';
+  // Same-document View Transitions wrap the tab swap (crossfade + sliding nav
+  // pill, styled in styles.mjs). Feature-detected; skipped on first paint and
+  // under reduced-motion — plain activate() is always the fallback.
+  if (activeId !== null && id !== activeId && !reducedMotion() && document.startViewTransition) {
+    document.startViewTransition(function(){ activate(id); });
+  } else {
+    activate(id);
+  }
 }
 window.addEventListener('hashchange', route);
 function refresh(){
