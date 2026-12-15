@@ -107,6 +107,8 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
 - `test/belt.test.mjs` — `node --test test/belt.test.mjs` self-check (manifests, stores, MCP,
   restCall serialization, verify/doWish paths). Use the explicit file path; the dir arg fails here.
   One test only: `node --test --test-name-pattern="<substring>" test/belt.test.mjs`.
+  Dashboard frontend pins: `test/ui.test.mjs` (foundation contract), `test/ui-<tab>.test.mjs`
+  per tab, `test/sse.test.mjs` (push channel), `test/logic-ui.test.mjs` (standalone /logic).
 - `.claude/commands/` — `/belt`, `/belt-start`, `/belt-idea`, `/belt-next`,
   `/belt-remember` slash commands.
 - `docs/e2e/` — full reference set (start here for depth): `cli-reference.md`
