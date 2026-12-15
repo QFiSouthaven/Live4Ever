@@ -203,7 +203,7 @@ Aether Shunt reaches the belt through its MCP daemon's mount file,
 
 The bridge mounts stdio MCP servers and serves them to the Shunt; with the
 belt mounted alongside `test`, `agent-tools`, `appbuilder`, `foundry-harness`
-and `foundry-conductor`, the bridge fronts 6 servers / 50 tools to Aether (see
+and `foundry-conductor`, the bridge fronts 6 servers / 51 tools to Aether (see
 the README's Harness integration section for the current tally). Note the
 double-backslash JSON escaping and that no `cwd` is needed — the absolute path
 plus the server's self-location covers it.

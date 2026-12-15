@@ -193,8 +193,9 @@
       "mvp": "spawn N claude -p workers from a belt task queue, drive one task end-to-end",
       "eta": "2 days",
       "linkedActions": [],
-      "status": "new",
-      "createdAt": "2026-12-14T19:27:24.371Z"
+      "status": "built",
+      "createdAt": "2026-12-14T19:27:24.371Z",
+      "updatedAt": "2026-12-15T05:23:54.811Z"
     },
     {
       "id": "idea-mxnp3y36",
@@ -204,8 +205,9 @@
       "mvp": "logic.mjs: run one wish through the full progression loop with llmChat stages + Review/Mending passes, store the transcript, no new UI",
       "eta": "3 days",
       "linkedActions": [],
-      "status": "new",
-      "createdAt": "2026-12-14T19:58:43.794Z"
+      "status": "built",
+      "createdAt": "2026-12-14T19:58:43.794Z",
+      "updatedAt": "2026-12-15T05:23:54.932Z"
     }
   ]
 }

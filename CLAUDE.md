@@ -13,14 +13,16 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
 - `belt.mjs` / `belt.cmd` — CLI: `list | info | start <id|--all> | stop <id|--all> [--force] |
   status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start] [--allow-any-file]
   [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to ~2 min for the port) | watch [secs] |
-  backup | report | serve | test [<id|--all>] | json` (test with an id runs that
+  backup | report | serve | test [<id|--all>] | orchestrate <plan|run|status|collect> [--queue f] [--jobs N] [--dry-run] [--run id] | json` (test with an id runs that
   tool's own suite, killed after 10 min if hung; backup nudges you to prune once
   `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `call` `@file` bodies are confined to the hub unless `--allow-any-file`; `doctor` counts an open port
   as an issue (exits 1 while tools are running), verifies the memory audit
   chain, and prints active `L4E_*` seams; `route` is the
   wish→tool router (LLM-assisted pick, lexical fallback); `do "wish"` is the one-shot
   wish→route→act path (app-builder wish → idea + detached verified build; other picks
-  return a ready `belt call` hint).
+  return a ready `belt call` hint); `orchestrate` is the queue-driven worker pool
+  (headless `claude -p` workers from a queue file, argv spawn, state under
+  `store/orchestrate/<runId>/` — gitignored; `plan`/`--dry-run` spawn nothing).
   `idea add|list|next|build [--dry-run|--async] [--no-verify]|show|link|status|export|import [--trust]` —
   `build` executes the idea: linkedActions (REST-path actions POSTed with the prompt,
   tools auto-started) or the drive-app-builder default. `import` STRIPS linkedActions
@@ -37,16 +39,18 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   (shared input guards — idea enums, bool coercion, text caps — used identically
   by CLI/serve/MCP), `lib/store` (atomic JSON + the mkdir lock), `lib/tools`
   (lifecycle: argv spawns, fail-closed kill, doctor), `lib/net` (loopback-pinned
-  `restCall`), `lib/llm`, `lib/routing`, `lib/ideas`, `lib/wish`, `lib/memory`
+  `restCall`), `lib/llm`, `lib/routing`, `lib/ideas`, `lib/wish`, `lib/memory`,
+  `lib/logic` (step-graph store + `runWishProgression` — the Logic layer)
   (`remember` + the SHA-256 audit chain + `verifyMemoryChain`). Public API
   unchanged: `loadTools`, `restCall`, `ensureUp`, `routeWish`, `doWish`,
   `llmChat`, `ideaNext`, `buildIdea`, `verifyBuilderBuild`, `toolLogPath`, `tailLog`, …
 - `mcp/belt-mcp.mjs` — MCP server (stdio). Registered in `.mcp.json` here, and in
-  Aether Shunt's `bridge/mcp-servers.json`. 23 tools incl. `belt_route`/`belt_do` (wish→tool
+  Aether Shunt's `bridge/mcp-servers.json`. 24 tools incl. `belt_route`/`belt_do` (wish→tool
   selection), `belt_ensure_up` (start+wait-for-port), `belt_call` (REST to any tool
   by id, `autoStart` supported; rejects the CLI-only `@file` body form), `belt_stop`
   (`force` param for the fail-closed kill), `belt_llm`, `belt_logs`, `idea_next`,
-  `idea_build`, `belt_add`.
+  `idea_build`, `belt_add`, `belt_orchestrate` (worker pool; `run` returns the
+  runId promptly via a detached supervisor).
 - `tools/*.tool.json` — one manifest per tool: `id`, `path`, `run.argv` +
   `run.env`/`run.port`/`run.open`, `health` URL, `capabilities[]`, `requires`,
   `test.argv` (what `belt test <id>` runs), `status`, `notes` (gotchas — read
