@@ -71,8 +71,15 @@ $ node --test --test-concurrency=1 test/belt.test.mjs test/logic.test.mjs test/l
 $ node scripts/check-doc-refs.mjs
 all 200 line citations verified
 
-$ git diff --stat cea97b1..HEAD    # after the commit below
+$ git diff --stat cea97b1..HEAD
+ test/ui-doctor.test.mjs | 103 +++++++++++++++++++++++++++++++++
+ ui/tabs/doctor.mjs      |  71 +++++++++++++++++++----
+ w-report-doctor.md      | 158 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 320 insertions(+), 12 deletions(-)
 ```
+
+Only owned files; `git status --porcelain` is clean afterwards (the two
+`store/memory.jsonl` lines the suite appended were reverted — see finding 3).
 
 The 5 doctor tests: three `buildPage` string pins required by the brief (summary id
 present, hint-block present with the exact wording, no literal `"${"`), plus a
