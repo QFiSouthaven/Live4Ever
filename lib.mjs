@@ -18,6 +18,8 @@
  *   lib/ideas.mjs    idea store + buildIdea/verifyBuilderBuild
  *   lib/wish.mjs     doWish (wish → route → act)
  *   lib/memory.mjs   remember/memoryTail + the output store
+ *   lib/logic/graph.mjs       step-graph store (Logic layer, idea-mxnp3y36)
+ *   lib/logic/progression.mjs runWishProgression — the law-of-progression loop
  */
 export * from "./lib/paths.mjs";
 export * from "./lib/validate.mjs";
@@ -29,3 +31,5 @@ export * from "./lib/routing.mjs";
 export * from "./lib/ideas.mjs";
 export * from "./lib/wish.mjs";
 export * from "./lib/memory.mjs";
+export * from "./lib/logic/graph.mjs";
+export * from "./lib/logic/progression.mjs";

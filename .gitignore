@@ -3,6 +3,7 @@ store/runtime.json
 store/dashboard.token
 store/test-results.json
 store/logs/
+store/orchestrate/
 backups/
 *.tmp-*
 .claude/scheduled_tasks.lock
