@@ -13,7 +13,8 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
 - `belt.mjs` / `belt.cmd` — CLI: `list | info | start <id|--all> | stop <id|--all> [--force] |
   status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start] [--allow-any-file]
   [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to ~2 min for the port) | watch [secs] |
-  backup | report | serve | test [<id|--all>] | orchestrate <plan|run|status|collect> [--queue f] [--jobs N] [--dry-run] [--run id] | json` (test with an id runs that
+  backup | report | serve | test [<id|--all>] | orchestrate <plan|run|status|collect> [--queue f] [--jobs N] [--dry-run] [--run id] |
+  backends <list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>> | json` (test with an id runs that
   tool's own suite, killed after 10 min if hung; backup nudges you to prune once
   `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `call` `@file` bodies are confined to the hub unless `--allow-any-file`; `doctor` counts an open port
   as an issue (exits 1 while tools are running), verifies the memory audit
@@ -23,6 +24,11 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   return a ready `belt call` hint); `orchestrate` is the queue-driven worker pool
   (headless `claude -p` workers from a queue file, argv spawn, state under
   `store/orchestrate/<runId>/` — gitignored; `plan`/`--dry-run` spawn nothing).
+  `backends` is the external-LLM registry (halogen connection point): remote OpenAI-compatible
+  servers register via `POST /connect/backend` (serve) carrying the registration key
+  (`belt backends key`); every path probes `GET <base>/v1/models` before storing, and nothing
+  joins the llmChat ladder until the operator approves it (`pending` until then; approved run
+  between LM Studio and Ollama with a probed-model guard).
   `idea add|list|next|build [--dry-run|--async] [--no-verify]|show|link|status|export|import [--trust]` —
   `build` executes the idea: linkedActions (REST-path actions POSTed with the prompt,
   tools auto-started) or the drive-app-builder default. `import` STRIPS linkedActions
@@ -40,7 +46,8 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   by CLI/serve/MCP), `lib/store` (atomic JSON + the mkdir lock), `lib/tools`
   (lifecycle: argv spawns, fail-closed kill, doctor), `lib/net` (loopback-pinned
   `restCall`), `lib/llm`, `lib/routing`, `lib/ideas`, `lib/wish`, `lib/memory`,
-  `lib/logic` (step-graph store + `runWishProgression` — the Logic layer)
+  `lib/logic` (step-graph store + `runWishProgression` — the Logic layer),
+  `lib/backends` (external-LLM registry: registration key, URL validation, probe, approval states, ladder rung)
   (`remember` + the SHA-256 audit chain + `verifyMemoryChain`). Public API
   unchanged: `loadTools`, `restCall`, `ensureUp`, `routeWish`, `doWish`,
   `llmChat`, `ideaNext`, `buildIdea`, `verifyBuilderBuild`, `toolLogPath`, `tailLog`, …
@@ -69,14 +76,18 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   mirrored to `E:\P0\memory.json`
   only when that file exists with an `activityLog` array — E: absent or file
   missing → silently skipped, `mirrored:false`; security events (tool-start/kill/
-  build-dispatch/do-dispatch) skip the mirror by design), `outputs/` (saved artifacts), `dashboard.token` (per-startup API token written by serve, gitignored), `runtime.json` (pids + argv/cwd, written under a transient `runtime.json.lock/` cross-process lock like ideas.json;
+  build-dispatch/do-dispatch) skip the mirror by design), `outputs/` (saved artifacts), `dashboard.token` (per-startup API token written by serve, gitignored),
+`backends.json` + `backend-reg.key` (external-LLM registry + registration secret, both gitignored —
+the registry may hold remote API keys; listings redact them), `runtime.json` (pids + argv/cwd, written under a transient `runtime.json.lock/` cross-process lock like ideas.json;
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
   `logs/` (captured stdout/stderr of belt-started tools).
 - `serve.mjs` — web dashboard on :4810 (`node serve.mjs`). JSON API:
   `GET /api/state`; `POST /api/start|stop|start-all|stop-all|idea|idea-status|
-  idea-build|remember`, plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
-  live wish box; single-flight — concurrent wishes get 409). Every `/api/*` call
+  idea-build|remember|logic-wish|backends-approve|backends-disable|backends-remove`,
+  plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
+  live wish box; single-flight — concurrent wishes get 409) and `GET /api/backends`
+  (registry listing, keys redacted). Every `/api/*` call
   (GET too) is gated: Host allowlist → Origin allowlist → `x-belt-token` header
   matching `store/dashboard.token` (per-startup CSPRNG; stale tabs 401 → reload);
   foreign Host/Origin → 403; POSTs need `application/json` (415). The page's

@@ -30,6 +30,7 @@ How the belt finds and tracks tools (manifests, `store/runtime.json`, pid-identi
 | `belt output save\|list\|copy` | Manage saved artifacts in `store/outputs/` |
 | `belt add <path> [--id slug] [--port N] [--write]` | Draft a manifest for a new project |
 | `belt orchestrate plan\|run\|status\|collect [--queue f] [--jobs N] [--dry-run] [--run id]` | Queue-driven worker pool (headless `claude -p` workers) |
+| `belt backends list\|key\|register\|approve\|disable\|remove\|probe` | External LLM backend registry (the halogen connection point) |
 | `belt serve` | Web dashboard on :4810 (foreground) |
 | `belt test [<id>\|--all]` | Belt self-test, one tool's suite, or all suites |
 | `belt report` | Markdown snapshot of everything → `store/outputs/` |
@@ -506,6 +507,37 @@ kills and marks `timeout`). `collect` mechanically gathers the verification
 inputs: state + exit code + report tail + `git diff --stat base...HEAD`
 (base = the cwd's HEAD recorded at spawn time, so pre-existing uncommitted
 state can't masquerade as the worker's work).
+
+## belt backends
+
+External LLM backend registry — the **halogen connection point**. Anyone running
+an OpenAI-compatible server can register it with the belt; the operator approves
+it before the `llmChat` ladder may send it any prompt. Registry lives in
+`store/backends.json` (gitignored — may hold remote API keys); the shared
+registration secret lives in `store/backend-reg.key` (gitignored, auto-generated
+on first use). Core: `lib/backends.mjs` (`registerBackend` at
+`lib/backends.mjs:116`, ladder rung `llmChatViaBackends` at
+`lib/backends.mjs:179`).
+
+```bat
+belt backends key            :: print the registration key (hand it to whoever runs the server)
+belt backends list           :: id [state] name baseUrl models=N (keys never shown)
+belt backends register <name> <baseUrl> [key]   :: operator-side (same probe, no key needed)
+belt backends approve <id>   :: joins the llmChat ladder (logged to memory as kind:security)
+belt backends disable <id>   :: out of the ladder, record kept
+belt backends remove <id>
+belt backends probe <id>     :: re-GET /v1/models, refresh the model list
+```
+
+Remote registration is `POST /connect/backend` on the dashboard server (see
+dashboard-and-data.md): `x-belt-register` key + JSON body
+`{name, baseUrl, key?}`. Every path — CLI or HTTP — validates the URL
+(http(s) only, no credentials/query, link-local/metadata refused —
+`validateBackendUrl` at `lib/backends.mjs:70`) and **probes before storing**: a
+server that doesn't answer `GET <base>/v1/models` is refused outright. New
+backends land `pending`; only `approved` ones join the ladder, between LM Studio
+and Ollama (`lib/llm.mjs:85`), with a model guard: an explicit model must appear
+in the probed list — the belt never asks a remote for a model it didn't advertise.
 
 ## belt serve
 

@@ -14,6 +14,7 @@
  *   belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
  *   belt output save <name> [file] | list | copy <name>
  *   belt orchestrate plan|run|status|collect [--queue f] [--jobs N] [--dry-run] [--run id]
+ *   belt backends list|key|register|approve|disable|remove|probe  (external LLM backend registry)
  *   belt json
  */
 import fs from "node:fs";
@@ -471,6 +472,48 @@ const commands = {
     const r = spawnSync(process.execPath, [path.join(lib.HUB, "serve.mjs")], { stdio: "inherit" });
     process.exitCode = r.status ?? 1;
   },
+  async backends(args) {
+    const [sub, ...rest] = args;
+    if (sub === "key") { console.log(lib.registrationKey()); return; }
+    if (!sub || sub === "list") {
+      const bs = lib.loadBackends().backends.map(lib.redactBackend);
+      if (!bs.length) { console.log("no registered backends — connection point: POST /connect/backend with x-belt-register key (belt backends key)"); return; }
+      for (const b of bs)
+        console.log(`${b.id}  [${b.state}]  ${b.name}  ${b.baseUrl}  models=${(b.models || []).length}` +
+          (b.lastProbe && b.lastProbe.ok === false ? `  lastProbe FAILED: ${b.lastProbe.error}` : ""));
+      return;
+    }
+    if (sub === "approve" || sub === "disable") {
+      const b = sub === "approve" ? lib.approveBackend(rest[0]) : lib.disableBackend(rest[0]);
+      if (!b) { console.error(`no backend "${rest[0] || "?"}"`); process.exitCode = 1; return; }
+      console.log(`${b.id} -> ${b.state}`);
+      // security-relevant state change: an approved backend may receive prompts
+      lib.remember(`backend ${b.id} (${b.name} ${b.baseUrl}) ${b.state === "approved" ? "APPROVED — joins llmChat ladder" : "disabled"}`, "cli", { actor: "cli", kind: "security" });
+      return;
+    }
+    if (sub === "remove") {
+      const b = lib.removeBackend(rest[0]);
+      if (!b) { console.error(`no backend "${rest[0] || "?"}"`); process.exitCode = 1; return; }
+      console.log(`removed ${b.id}`);
+      return;
+    }
+    if (sub === "probe") {
+      const r = await lib.probeBackendById(rest[0]);
+      console.log(r.ok ? `${rest[0]}: ok — ${r.models.join(", ") || "(no models)"}` : `${rest[0]}: ${r.message || r.error}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    if (sub === "register") {
+      // operator-side registration — same validation/probe as /connect/backend,
+      // just no key needed (you already own the machine)
+      const r = await lib.registerBackend({ name: rest[0], baseUrl: rest[1], key: rest[2] });
+      console.log(r.ok ? r.note : `refused: ${r.message}`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    console.error("usage: belt backends list|key|register <name> <baseUrl> [key]|approve <id>|disable <id>|remove <id>|probe <id>");
+    process.exitCode = 1;
+  },
   async test([id]) {
     // S2: test.argv (shell:false) is preferred; test.cmd survives only behind
     // test.shell:true opt-in, same contract as run
@@ -589,6 +632,7 @@ usage:
   belt output save <name> [file] | list | copy <name>
   belt add <path> [--id slug] [--port N] [--write]  :: draft a manifest for a new project
   belt orchestrate plan|run|status|collect [--queue f] [--jobs N] [--dry-run] [--run id]  :: queue-driven worker pool
+  belt backends list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>  :: external LLM backend registry
   belt serve   :: web dashboard on :4810 (foreground)
   belt test [<id>|--all] :: self-test, one tool's suite, or all suites
   belt json`); process.exitCode = 1; } // unknown command is an error, not a success

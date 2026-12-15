@@ -1,10 +1,16 @@
 # transient belt runtime state
 store/runtime.json
 store/dashboard.token
+# backend registry may hold remote API keys; reg key is the connection secret
+store/backends.json
+store/backend-reg.key
 store/test-results.json
 store/logs/
 store/orchestrate/
 backups/
+.wrangler/
+# user Logic-layer progression transcripts (real wishes, not repo state)
+store/logic.json
 *.tmp-*
 .claude/scheduled_tasks.lock
 

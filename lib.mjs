@@ -27,6 +27,7 @@ export * from "./lib/store.mjs";
 export * from "./lib/tools.mjs";
 export * from "./lib/net.mjs";
 export * from "./lib/llm.mjs";
+export * from "./lib/backends.mjs";
 export * from "./lib/routing.mjs";
 export * from "./lib/ideas.mjs";
 export * from "./lib/wish.mjs";

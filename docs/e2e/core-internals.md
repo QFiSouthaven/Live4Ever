@@ -487,7 +487,7 @@ line onward, and an unchained line inside the chain region is a hole
 (lib/memory.mjs:80-85). Text is capped at `MEMORY_MAX_LEN` 8000 chars
 (lib/memory.mjs:19, 29-30) so one pathological line can't bloat the log;
 `actor` records who wrote the line — `cli` (belt.mjs:419), `mcp`
-(mcp/belt-mcp.mjs:83), `dashboard` (serve.mjs:286), or `auto` for
+(mcp/belt-mcp.mjs:83), `dashboard` (serve.mjs:301), or `auto` for
 belt-internal events.
 
 Then it *best-effort mirrors* into the P0 Root Memory Hub: read
@@ -618,7 +618,7 @@ The page's CSP uses a per-startup nonce for its inline script
 (`script-src 'nonce-…'` — no `'unsafe-inline'` for scripts; inline styles stay
 allowed, the page has no external assets) (serve.mjs:68-69, 326, 488).
 `/api/do` is single-flight: a second concurrent wish gets 409, and the guard
-clears in a `finally` so a throwing doWish can't wedge it (serve.mjs:129, 269, 280).
+clears in a `finally` so a throwing doWish can't wedge it (serve.mjs:130, 273, 284).
 Unexpected 5xx return a generic `"internal error — see the serve
 console"`; only deliberate 4xx validation messages carry detail, internals go to
 the server log only (serve.mjs:336-343).

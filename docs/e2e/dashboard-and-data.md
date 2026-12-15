@@ -51,7 +51,7 @@ Serves **http://127.0.0.1:4810**. Details (all verified against `serve.mjs`):
   sees the 401. For the visual tour see [../DASHBOARD.md](../DASHBOARD.md) —
   this document covers the API contract.
 - **The Logic page** (`GET /logic`) is a second inline template (`LOGIC_PAGE`,
-  serve.mjs:745) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:353)
+  serve.mjs:745) served by the same dispatch as `/` (`LOGIC_PAGE`, serve.mjs:388)
   with the same headers and the same embedded token/nonce. It is the first face
   of the Logic layer — see [`GET /logic`](#get-logic--the-neon-bar-page) below.
 - **Security headers on `/` and `/logic`**: `X-Frame-Options: DENY` +
@@ -108,6 +108,23 @@ allowlisted Host/Origin (403) — the S1 gate runs before routing.
 | POST | `/api/do` | `{wish, dryRun?}` | `200` doWish result (below) — can take ~10 s (LLM routing) | `400` missing/blank wish; `409` another `/api/do` already running (single-flight) |
 | POST | `/api/remember` | `{text}` | `200 {ok:true, mirrored}` (logged as `by:"dashboard"`, `actor:"dashboard"`) | `400` missing/blank text |
 | POST | `/api/logic-wish` | `{wish}` | `200` progression contract (below) — can take a while (LLM passes) | `400` missing/blank wish; `409` another `/api/logic-wish` already running (single-flight) |
+| GET | `/api/backends` | — | `200 {ok:true, backends:[…]}` — registry listing, remote keys redacted | `401`/`403` |
+| POST | `/api/backends-approve` / `-disable` / `-remove` | `{id}` | `200 {ok:true, backend}` (redacted) | `400` missing id; `404` no such backend |
+
+**`POST /connect/backend` — the halogen connection point (pre-gate).** This is
+the one API route NOT under the S1 gate (`serve.mjs:362`): remote LLM servers
+arrive with their own Host header and can't hold the per-startup dashboard
+token. Its own auth: the shared registration key in `x-belt-register`
+(timing-safe compare against `store/backend-reg.key`, printed by
+`belt backends key`) + `Content-Type: application/json` (a foreign page's
+form-POST can't set that without a CORS preflight this server never answers) +
+Origin rejection when present. Body `{name, baseUrl, key?}` → `201` with the
+redacted backend in state `pending` (operator approves via
+`belt backends approve` or `/api/backends-approve`); `401` bad key, `400`
+validation/probe failure, `405` non-POST. The registration itself probes
+`GET <base>/v1/models` read-only — unreachable or non-OpenAI-shaped servers
+never enter the registry. Since the server binds 127.0.0.1, remote reachability
+is the operator's explicit choice (e.g. a Cloudflare Tunnel to :4810).
 
 Input coercion runs through the shared guards in `lib/validate.mjs` — the
 **same** functions the MCP server and the CLI use (they used to be hand-rolled
@@ -205,7 +222,7 @@ Notes:
 
 The first face of the Logic layer: a second inline template (`LOGIC_PAGE`,
 serve.mjs:745) served by the same dispatch and the same header set as `/`
-(`HTML_HEADERS`, serve.mjs:319) — `text/html`, `Cache-Control: no-store`,
+(`HTML_HEADERS`, serve.mjs:334) — `text/html`, `Cache-Control: no-store`,
 `X-Frame-Options: DENY`, and the nonce CSP. Like `/` it is **not** token-gated
 (a browser navigates to it; the token gate covers `/api/*` only), but the Host
 and Origin gates still run first (foreign `Host` → `403`), and its inline
@@ -531,6 +548,19 @@ Populated shape (one key per running tool):
   (`runtime.json.lock/`, same mkdir-lock mechanism as ideas) — `startTool`,
   `dropRuntimeRecord`, and `pruneRuntime` each hold it across their
   read→save. The verify-reapply guards remain as defense-in-depth.
+
+### `store/backends.json` + `store/backend-reg.key`
+
+Both **gitignored**. `backends.json` is the external-LLM registry
+(`{backends:[{id, name, baseUrl, key?, models[], state, addedAt, approvedAt?,
+lastProbe}]}` with `state` ∈ `pending|approved|disabled`); a registered server's
+bearer token sits in `key`, which is why the file never enters git and why every
+listing that leaves the process runs it through `redactBackend`. Writes go
+through the store lock (`backends.json.lock/`, same pattern as ideas).
+`backend-reg.key` is the 48-hex CSPRNG registration secret — hand it to whoever
+runs a halogen server; rotate by deleting the file (a new one generates on next
+use, silently invalidating old holders). Approved backends join the `llmChat`
+ladder between LM Studio and Ollama.
 
 ### `store/outputs/`
 

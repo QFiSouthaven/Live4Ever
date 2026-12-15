@@ -31,6 +31,7 @@ import {
   startTool, stopTool, startAll, stopAll, doctorAll, addIdea, setIdeaStatus, remember, buildIdea, doWish, nowIso, findTool, runWishProgression,
   runtime, pidAlive, STORE,
   IDEA_STATUSES, isIdeaStatus, isIdeaComplexity, asBool, notFalse, nonEmptyStr, asText,
+  loadBackends, redactBackend, registerBackend, approveBackend, disableBackend, removeBackend, checkRegistrationKey,
 } from "./lib.mjs";
 
 const HOST = "127.0.0.1";
@@ -128,7 +129,8 @@ const bad = (message) => ({ status: 400, body: { ok: false, message } });
 // Phase 3: /api/do + /api/logic-wish single-flight — one wish at a time each.
 let doInflight = false, logicWishInflight = false; // separate guards: different work, must not block each other (two progressions would interleave writes to one step graph)
 const POST_ROUTES = new Set(["/api/start", "/api/stop", "/api/start-all", "/api/stop-all",
-  "/api/idea", "/api/idea-status", "/api/idea-build", "/api/do", "/api/remember", "/api/logic-wish"]);
+  "/api/idea", "/api/idea-status", "/api/idea-build", "/api/do", "/api/remember", "/api/logic-wish",
+  "/api/backends-approve", "/api/backends-disable", "/api/backends-remove"]);
 // newlines in user strings would forge extra console lines (log injection)
 const log = (...a) => console.log(new Date().toISOString(), "-", ...a.map((x) => String(x).replace(/[\r\n]+/g, " ")));
 
@@ -160,6 +162,8 @@ function readJsonBody(req) {
 async function handleApi(method, pathname, req) {
   if (method === "GET" && pathname === "/api/state")
     return { status: 200, body: await buildState() };
+  if (method === "GET" && pathname === "/api/backends")
+    return { status: 200, body: { ok: true, backends: loadBackends().backends.map(redactBackend) } };
   // route first, then method: GET /api/typo is a 404, not a misleading 405
   if (!POST_ROUTES.has(pathname))
     return { status: 404, body: { ok: false, message: "unknown endpoint" } };
@@ -280,6 +284,17 @@ async function handleApi(method, pathname, req) {
         doInflight = false; // finally-clear: a throwing doWish must not wedge the guard
       }
     }
+    case "/api/backends-approve":
+    case "/api/backends-disable":
+    case "/api/backends-remove": {
+      const id = nonEmptyStr(b.id);
+      if (!id) return bad("missing id");
+      const fn = pathname.endsWith("approve") ? approveBackend : pathname.endsWith("disable") ? disableBackend : removeBackend;
+      const r = fn(id);
+      if (!r) return { status: 404, body: { ok: false, message: `no backend with id "${id}"` } };
+      log(`POST ${pathname} ${id} -> ok`);
+      return { status: 200, body: { ok: true, backend: r } };
+    }
     case "/api/remember": {
       const text = nonEmptyStr(b.text);
       if (!text) return bad("missing text");
@@ -337,6 +352,26 @@ const server = http.createServer(async (req, res) => {
   let pathname = "/";
   try { pathname = new URL(req.url, "http://127.0.0.1").pathname; } catch { /* keep "/" */ }
   try {
+    // Halogen connection point: remote LLM servers register here, so this route
+    // lives BEFORE the S1 gate (remote callers arrive with their own Host and
+    // can't hold the per-startup dashboard token). Its own auth: the shared
+    // registration key (x-belt-register, timing-safe) + application-json (a
+    // foreign page's form-POST can't set that content-type without a CORS
+    // preflight this server never answers). Registration only yields state
+    // "pending" — the operator approves before the backend ever sees a prompt.
+    if (pathname === "/connect/backend") {
+      if (req.method !== "POST") return sendJson(res, 405, { ok: false, message: "use POST /connect/backend" });
+      const cOrigin = req.headers.origin ? String(req.headers.origin).toLowerCase() : "";
+      if (cOrigin && !ALLOWED_ORIGINS.has(cOrigin)) return sendJson(res, 403, { ok: false, message: "Origin not allowed" });
+      if (!checkRegistrationKey(req.headers["x-belt-register"]))
+        return sendJson(res, 401, { ok: false, message: "missing or wrong x-belt-register key (operator issues it: belt backends key)" });
+      if (!String(req.headers["content-type"] || "").toLowerCase().startsWith("application/json"))
+        return sendJson(res, 415, { ok: false, message: "registrations must use Content-Type: application/json" });
+      const cb = await readJsonBody(req);
+      const r = await registerBackend({ name: cb.name, baseUrl: cb.baseUrl, key: cb.key });
+      log(`POST /connect/backend ${String(cb.name || "?").slice(0, 60)} ${String(cb.baseUrl || "?").slice(0, 100)} -> ${r.ok ? r.backend.id + " pending" : "REFUSED: " + r.message}`);
+      return sendJson(res, r.ok ? 201 : 400, r);
+    }
     // S1 gate order: Host (kills DNS rebinding) → Origin (browsers send it on
     // POST and CORS'd requests) → token on every /api/* → content-type (in
     // handleApi). 401 tells a stale tab to reload; it gets a fresh token there.
