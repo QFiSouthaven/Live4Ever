@@ -21,7 +21,7 @@ import { buildPage } from "../ui/page.mjs";
 import { buildLogicPage } from "../ui/logic-page.mjs";
 
 const HUB = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const TAB_IDS = ["overview", "tools", "ideas", "logic", "memory", "outputs", "backends", "doctor"];
+const TAB_IDS = ["home", "overview", "tools", "ideas", "logic", "memory", "outputs", "backends", "doctor"];
 
 test("built pages: nonce on every script, no literal dollar-brace, no external assets", () => {
   const token = "f".repeat(64);
@@ -37,7 +37,7 @@ test("built pages: nonce on every script, no literal dollar-brace, no external a
   }
 });
 
-test("tabbed page: 8 sections, nav links, badge slots, hints toggle, logic link", () => {
+test("tabbed page: 9 sections, nav links, badge slots, hints toggle, logic link", () => {
   const html = buildPage({ token: "t", nonce: "n" });
   for (const id of TAB_IDS) {
     assert.ok(html.includes(`id="tab-${id}"`), `section #tab-${id} missing`);

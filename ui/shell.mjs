@@ -135,7 +135,7 @@ function setBadges(s){
   });
 }
 function activate(id){
-  if (!document.getElementById('tab-' + id)) id = 'overview';
+  if (!document.getElementById('tab-' + id)) id = 'home';
   var secs = document.querySelectorAll('main > section[data-tab]');
   for (var i = 0; i < secs.length; i++) {
     secs[i].classList.toggle('hidden', secs[i].getAttribute('data-tab') !== id);
@@ -158,7 +158,7 @@ function reducedMotion(){
 }
 function route(){
   var h = String(location.hash || '').replace(/^#/, '');
-  var id = h || 'overview';
+  var id = h || 'home';
   // Same-document View Transitions wrap the tab swap (crossfade + sliding nav
   // pill, styled in styles.mjs). Feature-detected; skipped on first paint and
   // under reduced-motion — plain activate() is always the fallback.
