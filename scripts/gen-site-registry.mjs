@@ -41,6 +41,7 @@ const outFile = path.resolve(String(outArg || `${SITE_DIR}/src/projects.ts`));
 const PORT_TYPES = ["text", "file", "app", "memory", "shell", "none"];
 const INVOKE_VIAS = ["rest", "cli", "ws", "ui", "mcp", "none"];
 const KINDS = ["web-app", "service", "daemon", "suite"];
+const AGENT_ROLES = ["telemetry"];
 
 function fail(message) {
   console.error(`capsules.json: ${message}`);
@@ -65,6 +66,15 @@ function validate(registry) {
     if (!isNonEmptyString(capsule.id)) fail(`${at}.id is required`);
     if (seen.has(capsule.id)) fail(`${at}.id duplicates an earlier capsule`);
     seen.add(capsule.id);
+
+    const agent = capsule.agent;
+    if (!agent || typeof agent !== "object") {
+      fail(`${at}.agent is required — every registered project has a resident`);
+    }
+    if (!isNonEmptyString(agent.name)) fail(`${at}.agent.name is required`);
+    if (!AGENT_ROLES.includes(agent.role)) {
+      fail(`${at}.agent.role must be one of ${AGENT_ROLES.join(", ")}`);
+    }
 
     for (const field of ["label", "name", "icon", "summary"]) {
       if (!isNonEmptyString(capsule[field])) fail(`${at}.${field} is required`);
@@ -126,6 +136,8 @@ function render(registry) {
 export type PortType = "text" | "file" | "app" | "memory" | "shell" | "none";
 export type ProjectKind = ${KINDS.map((kind) => `"${kind}"`).join(" | ")};
 export type InvokeVia = ${INVOKE_VIAS.map((via) => `"${via}"`).join(" | ")};
+export type AgentRole = ${AGENT_ROLES.map((role) => `"${role}"`).join(" | ")};
+export type Resident = { name: string; role: AgentRole };
 
 export type ProjectModule = { name: string; description: string };
 
@@ -142,6 +154,7 @@ export type ProjectInvoke = {
 
 export type Project = {
   id: string;
+  agent: Resident;
   label: string;
   name: string;
   icon: string;
