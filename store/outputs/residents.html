@@ -1,0 +1,816 @@
+<title>Resident Agents</title>
+<meta name="claude:search" content="A reference page listing the eight telemetry agents that live on the Live4Ever belt, one per registered project. Each entry gives an inline SVG architecture diagram showing its sources, judge and outputs, plus grouped components for sensors, judgement, voice and memory. Dark technical layout with monospace headings and a roster table mapping each agent name to its project, ports and invoke call.">
+<meta name="claude:viewport-fit-sides" content="cover">
+
+<style>
+/* ---------------------------------------------------------------------------
+   Resident Agents — design plan
+   Color   canvas #090a0b · surface #101619 · line rgba(255,255,255,.12)
+           fg #f5f5f3 · muted #8b9096 · steel #6b7480
+           live #5eead4 (marks a resident) · hot #ff8a3d (one gap only)
+   Type    display+utility: JetBrains Mono · body: Inter
+   Layout  single centred column; each agent is one bordered block with a
+           figure beside its component groups, stacking to one column on phone
+   Theme   deliberately dark-only, inherited from the qfinstall landing page's
+           own token set; every colour is a token, none theme-conditional
+--------------------------------------------------------------------------- */
+:root {
+  color-scheme: dark;
+  --canvas: #090a0b;
+  --surface: #101619;
+  --surface-2: #151d20;
+  --line: rgba(255, 255, 255, 0.12);
+  --line-soft: rgba(255, 255, 255, 0.07);
+  --fg: #f5f5f3;
+  --muted: #8b9096;
+  --steel: #6b7480;
+  --live: #5eead4;
+  --hot: #ff8a3d;
+  --mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+  --body: "Inter", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--fg);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page {
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+
+.wrap { max-width: 1060px; margin: 0 auto; padding-block: 44px 84px; }
+
+/* ---- masthead ---- */
+.masthead {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--surface-2), var(--surface));
+  padding: 30px 30px 26px;
+}
+
+.eyebrow {
+  margin: 0;
+  font: 500 11px/1 var(--mono);
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--steel);
+}
+
+h1 {
+  margin: 14px 0 0;
+  font: 700 clamp(30px, 6vw, 46px)/1.04 var(--mono);
+  letter-spacing: -0.015em;
+  color: var(--fg);
+  text-wrap: balance;
+}
+
+.thesis { margin: 14px 0 0; max-width: 64ch; color: var(--muted); }
+.thesis b { color: var(--live); font-weight: 600; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+
+.chip {
+  display: inline-flex;
+  gap: 7px;
+  align-items: baseline;
+  padding: 6px 10px;
+  border: 1px solid rgba(94, 234, 212, 0.26);
+  border-radius: 999px;
+  background: rgba(94, 234, 212, 0.07);
+  font: 500 10px/1 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.chip .who { color: var(--live); }
+.chip .where { color: var(--steel); }
+
+/* ---- sections ---- */
+section { margin-top: 54px; }
+
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding-bottom: 10px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+
+h2 {
+  margin: 0;
+  font: 600 13px/1 var(--mono);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--fg);
+}
+
+.sec-note { margin: 0 0 20px; max-width: 68ch; color: var(--muted); font-size: 14px; }
+
+/* ---- figures ---- */
+figure { margin: 0; }
+
+.fig { display: block; width: 100%; height: auto; }
+
+figcaption {
+  margin-top: 12px;
+  font: 400 11px/1.55 var(--mono);
+  color: var(--steel);
+}
+
+.fig .box { fill: var(--surface-2); stroke: var(--line); stroke-width: 1; }
+.fig .core { fill: rgba(94, 234, 212, 0.08); stroke: rgba(94, 234, 212, 0.45); stroke-width: 1; }
+.fig .out { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.fig text { font: 500 11px var(--mono); fill: var(--muted); }
+.fig .name { font-size: 13px; fill: var(--fg); }
+.fig .core-name { font-size: 14px; fill: var(--live); }
+.fig .core-sub { font-size: 10px; fill: var(--steel); }
+.fig .sub { font-size: 10px; fill: var(--steel); }
+.fig .wire { fill: none; stroke: var(--steel); stroke-width: 1.2; }
+.fig .wire.live { stroke: var(--live); }
+.fig .tag { font-size: 9px; fill: var(--steel); }
+
+/* ---- roster table ---- */
+.tablewrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+table { border-collapse: collapse; width: 100%; min-width: 700px; font-variant-numeric: tabular-nums; }
+
+th {
+  padding: 12px 14px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  font: 500 10px/1 var(--mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--steel);
+  white-space: nowrap;
+}
+
+td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 13px;
+  color: var(--muted);
+  vertical-align: top;
+}
+
+tr:last-child td { border-bottom: 0; }
+td.who { font: 600 12px/1.4 var(--mono); color: var(--live); white-space: nowrap; }
+td.proj { color: var(--fg); }
+td.mono { font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+
+/* ---- agent blocks ---- */
+.agent {
+  padding: 22px 24px 24px;
+  margin-bottom: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.agent-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
+
+.agent-name {
+  margin: 0;
+  font: 700 24px/1.1 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--live);
+}
+
+.agent-project { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--fg); }
+
+.pill {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: 500 10px/1 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--steel);
+  white-space: nowrap;
+}
+
+.pill-live { border-color: rgba(94, 234, 212, 0.3); color: var(--live); }
+
+.agent-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 26px;
+  margin-top: 20px;
+}
+
+.groups { display: grid; gap: 18px; min-width: 0; }
+
+.group h4 {
+  margin: 0 0 8px;
+  font: 500 10px/1 var(--mono);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--steel);
+}
+
+.group ul { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+
+.group li {
+  position: relative;
+  padding-left: 13px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.group li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--steel);
+}
+
+.group.sensors li::before { background: var(--live); }
+.group code { font-family: var(--mono); font-size: 12px; color: var(--fg); }
+
+.report {
+  margin-top: 20px;
+  padding: 12px 15px;
+  border-left: 2px solid var(--live);
+  background: rgba(94, 234, 212, 0.05);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.report b {
+  display: block;
+  margin-bottom: 6px;
+  font: 500 10px/1 var(--mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--live);
+}
+
+.agent--gap { border-color: rgba(255, 138, 61, 0.34); }
+.agent--gap .report { border-left-color: var(--hot); background: rgba(255, 138, 61, 0.06); }
+.agent--gap .report b { color: var(--hot); }
+.agent--gap .agent-name { color: var(--hot); }
+
+/* ---- roadmap ---- */
+.steps { display: grid; gap: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+
+.step {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 18px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+
+.step:last-child { border-bottom: 0; }
+
+.step h3 {
+  margin: 0;
+  font: 500 11px/1.4 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg);
+}
+
+.step p { margin: 0; font-size: 13px; color: var(--muted); }
+.step .done { color: var(--live); }
+
+@media (max-width: 860px) {
+  .agent-grid { grid-template-columns: minmax(0, 1fr); }
+  .step { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .masthead { padding: 24px 20px 22px; }
+  .agent { padding: 20px 18px 22px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+</style>
+
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#6b7480"/>
+    </marker>
+    <marker id="arl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5eead4"/>
+    </marker>
+  </defs>
+</svg>
+
+<div class="page">
+<div class="wrap">
+
+  <header class="masthead">
+    <p class="eyebrow">Live4Ever belt · capsule registry v1</p>
+    <h1>Resident Agents</h1>
+    <p class="thesis">
+      One telemetry architecture, eight named instances. Every registered project has one
+      agent that answers for it: <b>Adam</b>, <b>Eric</b>, <b>Randy</b>, <b>Miles</b>,
+      <b>Otto</b>, <b>David</b>, <b>Nora</b> and <b>Walt</b>. The pipeline is shared and
+      built once; only what each one watches, and what it decides is worth reporting, differs.
+    </p>
+    <div class="chips">
+      <span class="chip"><span class="who">Adam</span><span class="where">aether-shunt</span></span>
+      <span class="chip"><span class="who">Eric</span><span class="where">prompt-enhancer</span></span>
+      <span class="chip"><span class="who">Randy</span><span class="where">round-robin</span></span>
+      <span class="chip"><span class="who">Miles</span><span class="where">apl-development</span></span>
+      <span class="chip"><span class="who">Otto</span><span class="where">aether-bridge</span></span>
+      <span class="chip"><span class="who">David</span><span class="where">drive-app-builder</span></span>
+      <span class="chip"><span class="who">Nora</span><span class="where">memory-hub</span></span>
+      <span class="chip"><span class="who">Walt</span><span class="where">foundry-player</span></span>
+    </div>
+  </header>
+
+  <section>
+    <div class="sec-head"><h2>One architecture</h2></div>
+    <p class="sec-note">
+      The belt already collects per-tool telemetry: a health URL per manifest, a captured log
+      under <code>store/logs/</code>, a runtime record with pid and argv, and an audit-chained
+      memory line per event. Eight agents each inventing their own collection would be eight
+      copies of one collector, so the collector is built once and the eight agents differ only
+      in their sources and their judgement rules.
+    </p>
+    <figure>
+      <svg class="fig" viewBox="0 0 960 150" role="img" aria-label="Five stages in a row: Sensors, Collector, Judge, Memory, Reporter, joined by arrows labelled poll, merge, score and append.">
+        <g><rect class="box" x="10" y="48" width="140" height="54" rx="8"/><text class="name" x="80" y="70" text-anchor="middle">Sensors</text><text class="sub" x="80" y="86" text-anchor="middle">per project</text></g>
+        <g><rect class="box" x="210" y="48" width="140" height="54" rx="8"/><text class="name" x="280" y="70" text-anchor="middle">Collector</text><text class="sub" x="280" y="86" text-anchor="middle">built once</text></g>
+        <g><rect class="core" x="410" y="48" width="140" height="54" rx="8"/><text class="core-name" x="480" y="70" text-anchor="middle">Judge</text><text class="core-sub" x="480" y="86" text-anchor="middle">per-agent rules</text></g>
+        <g><rect class="box" x="610" y="48" width="140" height="54" rx="8"/><text class="name" x="680" y="70" text-anchor="middle">Memory</text><text class="sub" x="680" y="86" text-anchor="middle">chained log</text></g>
+        <g><rect class="box" x="810" y="48" width="140" height="54" rx="8"/><text class="name" x="880" y="70" text-anchor="middle">Reporter</text><text class="sub" x="880" y="86" text-anchor="middle">card · belt</text></g>
+        <path class="wire" d="M150 75 H204" marker-end="url(#ar)"/>
+        <path class="wire" d="M350 75 H404" marker-end="url(#ar)"/>
+        <path class="wire live" d="M550 75 H604" marker-end="url(#arl)"/>
+        <path class="wire live" d="M750 75 H804" marker-end="url(#arl)"/>
+        <text class="tag" x="177" y="64" text-anchor="middle">poll</text>
+        <text class="tag" x="377" y="64" text-anchor="middle">merge</text>
+        <text class="tag" x="577" y="64" text-anchor="middle">score</text>
+        <text class="tag" x="777" y="64" text-anchor="middle">append</text>
+      </svg>
+      <figcaption>
+        The shared pipeline. Judge is the only stage with per-agent code; everything left of it
+        is read from the hub, and everything right of it is one chained write and one card.
+      </figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>The roster</h2></div>
+    <p class="sec-note">
+      Each row is a capsule in <code>store/capsules.json</code>. Ports and invoke come from the
+      tool's own manifest, so a resident cannot advertise a surface its project does not have.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr><th>Resident</th><th>Project</th><th>Kind</th><th>Ports</th><th>Invoke</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="who">Adam</td><td class="proj">Aether Shunt OS v3</td><td>web-app</td><td class="mono">text → text</td><td class="mono">ui · :3000</td></tr>
+          <tr><td class="who">Eric</td><td class="proj">Prompt Enhancer (APL)</td><td>service</td><td class="mono">text → text</td><td class="mono">cli · enhance</td></tr>
+          <tr><td class="who">Randy</td><td class="proj">Round-Robin (APL)</td><td>service</td><td class="mono">text → text</td><td class="mono">ws · /ws</td></tr>
+          <tr><td class="who">Miles</td><td class="proj">Development (APL)</td><td>service</td><td class="mono">text → text</td><td class="mono">none · gap</td></tr>
+          <tr><td class="who">Otto</td><td class="proj">Aether Bridge (MCP daemon)</td><td>daemon</td><td class="mono">shell → text</td><td class="mono">POST /bridge/exec</td></tr>
+          <tr><td class="who">David</td><td class="proj">Drive App Builder (remix v3)</td><td>web-app</td><td class="mono">text → app</td><td class="mono">POST /api/build-task</td></tr>
+          <tr><td class="who">Nora</td><td class="proj">P0 Root Memory Hub</td><td>service</td><td class="mono">text → memory</td><td class="mono">POST /remember</td></tr>
+          <tr><td class="who">Walt</td><td class="proj">Foundry Player (agent suite)</td><td>suite</td><td class="mono">text → text</td><td class="mono">cli · run.bat --task</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>The eight</h2></div>
+
+    <article class="agent">
+      <div class="agent-head">
+        <h3 class="agent-name">Adam</h3>
+        <span class="agent-project">Aether Shunt OS v3</span>
+        <span class="pill">web-app</span>
+        <span class="pill pill-live">text → text</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="Adam reads the Shunt's liveness endpoint, its captured log and its runtime record, judges them, and writes to the belt memory and the project card.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">GET :3000</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">logs/aether-shunt</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">runtime.json</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">poll</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">ADAM</text><text class="core-sub" x="326" y="116" text-anchor="middle">collect · judge</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>Three sources, one judgement, two sinks.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li>Liveness on <code>http://localhost:3000</code> and the port the manifest expects</li>
+            <li><code>store/logs/aether-shunt.log</code>, the belt-captured stdout and stderr</li>
+            <li><code>runtime.json</code> pid, argv and cwd for the recorded instance</li>
+            <li><code>.env</code> state — the Gemini key is blank, so cloud AI is dormant</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Live under belt, or hand-launched: a listener whose pid is absent from runtime.json means <code>belt stop</code> refuses to kill it</li>
+            <li>Cloud AI dormancy reported separately from local LLM health</li>
+            <li>Prime Directive watch — agents act on the world, never on project source</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>Status pill on the Shunt's card in the landing page rail</li>
+            <li><code>belt remember --tool aether-shunt --kind telemetry</code></li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>One audit-chained line per report; transcripts and app state stay in the Shunt's own IndexedDB</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>Port 3000 answers, but the listening pid is not in runtime.json — the instance was launched by hand, so <code>belt stop</code> would refuse it as a blind kill. Adopt the record or restart under the belt.</p>
+    </article>
+
+    <article class="agent">
+      <div class="agent-head">
+        <h3 class="agent-name">Eric</h3>
+        <span class="agent-project">Prompt Enhancer (APL)</span>
+        <span class="pill">service</span>
+        <span class="pill pill-live">text → text</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="Eric reads the enhancer health endpoint, its recorded runs and its venv launcher, judges them, and writes to the belt memory and the project card.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">GET :8765/health</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">GET /api/runs</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">.venv enhancer.exe</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">poll</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">ERIC</text><text class="core-sub" x="326" y="116" text-anchor="middle">collect · judge</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>Three sources, one judgement, two sinks.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li><code>GET :8765/api/health</code> and <code>GET /api/runs</code>, <code>/api/sessions</code>, <code>/api/activity</code></li>
+            <li><code>.venv\Scripts\enhancer.exe</code> present, since that is the only documented invoke</li>
+            <li>Registration in <code>%LOCALAPPDATA%\swarm\services.toml</code> and LM Studio reachability on :1234</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Pipeline invariants held: Pass 1 to 2 strictly serial, Pass 4 before Magnitude and SoT</li>
+            <li>Stream <code>idle_timeout=120</code> respected on long enhancements</li>
+            <li>Run volume and score drift, read from the app's own history rather than re-running work</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>Status pill on the Enhance card</li>
+            <li><code>belt remember --tool prompt-enhancer --kind telemetry</code></li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>One chained line per report; the run history itself stays in the app</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>Health is the only live surface while the CLI launcher is the only documented call, so Eric reports on runs the app already recorded instead of starting new ones.</p>
+    </article>
+
+    <article class="agent">
+      <div class="agent-head">
+        <h3 class="agent-name">Randy</h3>
+        <span class="agent-project">Round-Robin (APL)</span>
+        <span class="pill">service</span>
+        <span class="pill pill-live">text → text</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="Randy reads the round-robin health endpoint, its peer list and the websocket connection state, judges them, and writes to the belt memory and the project card.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">GET :8766/health</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">GET /api/peers</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">ws://…/ws state</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">watch</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">RANDY</text><text class="core-sub" x="326" y="116" text-anchor="middle">collect · judge</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>Three sources, one judgement, two sinks.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li><code>GET :8766/api/health</code> and <code>GET /api/peers</code></li>
+            <li><code>ws://127.0.0.1:8766/ws</code> connection state — the only documented way in</li>
+            <li>LM Link routing: which machine a model name resolves to, and Charlie's summaries</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Peer reachability, and whether both models in a dialogue are actually loaded</li>
+            <li>Port resolution drift — 8766 resolved from services.toml with a fallback, against the project's own stale random-port claim</li>
+            <li>Turn counts per dialogue, taken from the socket rather than replayed</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>Status pill on the Dialogue card</li>
+            <li><code>belt remember --tool round-robin --kind telemetry</code></li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>One chained line per report; dialogue transcripts stay in the app</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>Health and peers are pollable but dialogue state only exists on the socket, so Randy watches connections and turns rather than replaying conversations.</p>
+    </article>
+
+    <article class="agent agent--gap">
+      <div class="agent-head">
+        <h3 class="agent-name">Miles</h3>
+        <span class="agent-project">Development (APL)</span>
+        <span class="pill">service</span>
+        <span class="pill pill-live">text → text</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="Miles reads the development health endpoint, its peer list and its venv, judges them, and writes to the belt memory and the project card. The invoke is missing, which is the finding.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">GET :8767/health</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">GET /api/peers</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">.venv app.py</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">poll</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">MILES</text><text class="core-sub" x="326" y="116" text-anchor="middle">no invoke route</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>The one resident whose own record carries a gap.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li><code>GET :8767/api/health</code> and <code>GET /api/peers</code> — the only documented routes</li>
+            <li><code>.venv\Scripts\python.exe app.py</code> presence</li>
+            <li>The project's STATUS.md test count, since manifest counts go stale</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Proves the service is up, cannot prove it built anything: no codegen endpoint is documented, so the result has no readable address</li>
+            <li>Sibling parity — does it expose what prompt-enhancer and round-robin already do</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>Status pill on the Code card, plus a standing gap note until a route is documented</li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>One chained line per report</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>The capsule records <code>invoke: none</code>. Until Development documents a codegen route, Miles can report uptime but never output, and the project cannot be chained into a template.</p>
+    </article>
+
+    <article class="agent">
+      <div class="agent-head">
+        <h3 class="agent-name">Otto</h3>
+        <span class="agent-project">Aether Bridge (MCP daemon)</span>
+        <span class="pill">daemon</span>
+        <span class="pill pill-live">shell → text</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="Otto reads the bridge endpoint, its token file and the mounted MCP server list, judges them, and writes to the belt memory and the project card.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">GET :4805</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">data/token.txt</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">mcp-servers.json</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">diff</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">OTTO</text><text class="core-sub" x="326" y="116" text-anchor="middle">collect · judge</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>Three sources, one judgement, two sinks.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li><code>http://127.0.0.1:4805</code> and the <code>/bridge/exec</code>, <code>/bridge/fs/*</code>, <code>/bridge/mcp/*</code> routes</li>
+            <li><code>bridge/data/token.txt</code> present — auth fails closed without it</li>
+            <li><code>bridge/mcp-servers.json</code>: test, agent-tools, appbuilder, live4ever-belt, foundry-harness, foundry-conductor</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Mounted servers versus the six expected — anything added here becomes visible to the Shunt, so a missing entry is a broken seam, not a cosmetic gap</li>
+            <li>Which mounted servers actually answer, versus merely being listed</li>
+            <li>Autonomy and initiative engine liveness while the daemon runs headless</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>Status pill on the Bridge card</li>
+            <li>Start and kill events already skip the P0 mirror, so Otto's reports are the durable record</li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>One chained line per report, plus the mounted-list snapshot it was taken against</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>His first job is a diff, not a ping: the manifest names six mounted MCP servers, and any drift in that list changes what the Shunt can see.</p>
+    </article>
+
+    <article class="agent">
+      <div class="agent-head">
+        <h3 class="agent-name">David</h3>
+        <span class="agent-project">Drive App Builder (remix v3)</span>
+        <span class="pill">web-app</span>
+        <span class="pill pill-live">text → app</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="David reads the builder health endpoint, its verify-build job results and the generated-apps inventory, judges them, and writes to the belt memory and the project card.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">GET :3210/health</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">verify-build jobs</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">generated-apps/</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">poll</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">DAVID</text><text class="core-sub" x="326" y="116" text-anchor="middle">collect · judge</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>Three sources, one judgement, two sinks.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li><code>GET :3210/api/health</code> and the port itself, which is frozen because the bridge expects it</li>
+            <li><code>GET /api/verify-build/{jobId}</code> results, and <code>/api/build-task</code> outcomes</li>
+            <li><code>generated-apps/</code> inventory, <code>module.json</code>, and the ~26-specimen harness</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Build success versus repair rounds consumed, capped at three</li>
+            <li>A file-less build has nothing to verify and still lands as built, so the verify result is reported separately from the builder's word</li>
+            <li>Server staleness — tsx runs without watch, so an edited server.ts needs a manual restart</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>Status pill on the Apps card</li>
+            <li>Build outcomes already auto-log through <code>buildIdea</code>; David adds the verify verdict</li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>One chained line per report, carrying the job id it verified</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>His real signal is verify-build, not the builder's claim — a build that produced no files passes the word and fails the check, so the two are reported apart.</p>
+    </article>
+
+    <article class="agent">
+      <div class="agent-head">
+        <h3 class="agent-name">Nora</h3>
+        <span class="agent-project">P0 Root Memory Hub</span>
+        <span class="pill">service</span>
+        <span class="pill pill-live">text → memory</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="Nora reads the memory hub health endpoint, the root memory registry and the audit chain itself, judges them, and writes back into the same chained log she audits.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">GET :4820/health</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">E:\P0\memory.json</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">chain integrity</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">audit</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">NORA</text><text class="core-sub" x="326" y="116" text-anchor="middle">audits her own log</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>She audits the log her own reports land in.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li><code>GET :4820/health</code>, <code>GET /memory</code> and <code>GET /memory/:project</code></li>
+            <li><code>E:\P0\memory.json</code> registry and the per-project folders: blueprint, issues, agents, snapshots, ledger</li>
+            <li>Chain integrity via <code>verifyMemoryChain</code>, and the hub's own <code>mirrored</code> flag</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Every entry's <code>prev</code> hash and <code>actor</code> tag; legacy unchained lines are a legal prefix, anything else is corruption</li>
+            <li>E: present or absent — absent degrades the mirror silently, which must be reported rather than assumed</li>
+            <li>Duplicates pushed into the hub, and the deprecated <code>E:\p1Oldcomp</code> copy being read instead of the canonical tree</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>Status pill on the Memory card</li>
+            <li>Her report is itself a chained write, so the audit and the record are the same object</li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>She is the memory: reports append to the log she audits</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>The only resident whose subject is the log every other resident writes to, so her report is a chain audit before it is a status.</p>
+    </article>
+
+    <article class="agent">
+      <div class="agent-head">
+        <h3 class="agent-name">Walt</h3>
+        <span class="agent-project">Foundry Player (agent suite)</span>
+        <span class="pill">suite</span>
+        <span class="pill pill-live">text → text</span>
+      </div>
+      <div class="agent-grid">
+        <figure>
+          <svg class="fig" viewBox="0 0 640 208" role="img" aria-label="Walt reads the mission inbox, the shared ledger and the selftest result, judges them, and writes to the belt memory and the project card. There is no URL to poll.">
+            <g><rect class="box" x="8" y="16" width="160" height="38" rx="7"/><text x="88" y="40" text-anchor="middle">missions/inbox</text></g>
+            <g><rect class="box" x="8" y="84" width="160" height="38" rx="7"/><text x="88" y="108" text-anchor="middle">memory/ledger.json</text></g>
+            <g><rect class="box" x="8" y="152" width="160" height="38" rx="7"/><text x="88" y="176" text-anchor="middle">run.bat --selftest</text></g>
+            <path class="wire" d="M168 35 H196"/><path class="wire" d="M168 103 H196"/><path class="wire" d="M168 171 H196"/>
+            <path class="wire" d="M196 35 V171"/>
+            <path class="wire" d="M196 103 H232" marker-end="url(#ar)"/>
+            <text class="tag" x="214" y="96" text-anchor="middle">read</text>
+            <g><rect class="core" x="238" y="65" width="176" height="76" rx="9"/><text class="core-name" x="326" y="98" text-anchor="middle">WALT</text><text class="core-sub" x="326" y="116" text-anchor="middle">no url to poll</text></g>
+            <path class="wire live" d="M414 88 H452" marker-end="url(#arl)"/>
+            <path class="wire live" d="M414 118 H452" marker-end="url(#arl)"/>
+            <g><rect class="out" x="458" y="68" width="174" height="38" rx="7"/><text x="545" y="92" text-anchor="middle">memory.jsonl</text></g>
+            <g><rect class="out" x="458" y="118" width="174" height="38" rx="7"/><text x="545" y="142" text-anchor="middle">project card</text></g>
+          </svg>
+          <figcaption>No port, so the artefacts are the telemetry.</figcaption>
+        </figure>
+        <div class="groups">
+          <div class="group sensors"><h4>Sensors</h4><ul>
+            <li><code>App4/missions/inbox/</code> queue depth and the mission JSONs sitting in it</li>
+            <li><code>App5/memory/ledger.json</code> and the jailed <code>App5/workspace/</code> contents</li>
+            <li><code>run.bat --selftest</code> result and which model auto-detect picked from a blank pin</li>
+          </ul></div>
+          <div class="group"><h4>Judgement</h4><ul>
+            <li>Mission backlog and acceptance outcomes: <code>file_exists</code>, <code>file_contains</code>, <code>answer_contains</code></li>
+            <li>Selftest pass rate, currently six of six</li>
+            <li>Model choice — a blank pin lets auto-detect take the first loaded model, and model loading on this machine is operator-only</li>
+          </ul></div>
+          <div class="group"><h4>Voice</h4><ul>
+            <li>The one card with no link to open, so his pill is the only affordance</li>
+            <li><code>belt remember --tool foundry-player --kind telemetry</code></li>
+          </ul></div>
+          <div class="group"><h4>Memory</h4><ul>
+            <li>One chained line per report; mission results stay in the suite's own ledger</li>
+          </ul></div>
+        </div>
+      </div>
+      <p class="report"><b>First report</b>With no URL to poll he reads the suite's own artefacts, and flags which model auto-detect chose before anything runs against it.</p>
+    </article>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>Making it real</h2></div>
+    <div class="steps">
+      <div class="step">
+        <h3><span class="done">Done</span> · registry</h3>
+        <p><code>store/capsules.json</code> carries <code>agent: { name, role }</code> on all eight capsules, the generator requires it, and the landing page renders each resident on its card.</p>
+      </div>
+      <div class="step">
+        <h3>Next · collector</h3>
+        <p>One module that reads the four hub sources per tool — health URL, captured log, runtime record, memory entries — and normalises them into one record per project. Built once, not eight times.</p>
+      </div>
+      <div class="step">
+        <h3>Then · judges</h3>
+        <p>The only per-agent code. Each agent's Judgement group above is its spec, written from the tool's own manifest notes rather than invented, so the rules can be reviewed before any code exists.</p>
+      </div>
+      <div class="step">
+        <h3>Then · voice</h3>
+        <p>Each report is one <code>belt remember --tool &lt;id&gt; --kind telemetry</code> write, which lands in the audit chain and feeds the card's status pill. No new store, no new format.</p>
+      </div>
+      <div class="step">
+        <h3>Open</h3>
+        <p>Development (APL) has no documented functional route, so Miles has nothing to report but uptime. The running Aether Shunt instance is not in <code>runtime.json</code>, so Adam's first finding is already waiting.</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+</div>
