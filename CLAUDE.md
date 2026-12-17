@@ -14,7 +14,8 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start] [--allow-any-file]
   [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to ~2 min for the port) | watch [secs] |
   backup | report | serve | test [<id|--all>] | orchestrate <plan|run|status|collect> [--queue f] [--jobs N] [--dry-run] [--run id] |
-  backends <list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>|scan [--subnet=..] [--ports=a,b] [--approve]> | json` (test with an id runs that
+  backends <list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>|scan [--subnet=..] [--ports=a,b] [--approve]> |
+  template <list|show|run> | json` (test with an id runs that
   tool's own suite, killed after 10 min if hung; backup nudges you to prune once
   `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `call` `@file` bodies are confined to the hub unless `--allow-any-file`; `doctor` counts an open port
   as an issue (exits 1 while tools are running), verifies the memory audit
@@ -43,12 +44,19 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   `remember "text" [--tool id] [--kind label]`, `memory [n] [--grep t] [--tool id]`
   (entries carry `tool`/`kind` tags; buildIdea auto-logs build outcomes), `output save|list|copy`,
   `add <path>` (draft manifest). `list/status --json` for machine use.
+  `template list|show|run <id> [--seed "…"] [--dry-run]` runs a premade capsule chain from
+  `store/templates.json`: `run` validates the chain against the capsule registry, materialises
+  it as a Logic wish and records it in memory — it does NOT invoke the tools (the Logic layer
+  plans; executing a chain is a separate decision, and a template that ran four tools to answer
+  one question would be hard to undo). `run --dry-run` prints the plan and writes nothing.
 - `lib.mjs` — façade re-exporting the split core `lib/` (import `./lib.mjs` for
   scripting either way): `lib/paths` (dirs + `L4E_*` seams), `lib/validate`
   (shared input guards — idea enums, bool coercion, text caps — used identically
   by CLI/serve/MCP), `lib/store` (atomic JSON + the mkdir lock), `lib/tools`
   (lifecycle: argv spawns, fail-closed kill, doctor), `lib/net` (loopback-pinned
   `restCall`), `lib/llm`, `lib/routing`, `lib/ideas`, `lib/wish`, `lib/memory`,
+  `lib/capsules` (registry read side: `loadCapsules`/`getCapsule` + the `canFeed` port-match rule),
+  `lib/templates` (premade chains over capsules: validate / plan / run),
   `lib/logic` (step-graph store + `runWishProgression` — the Logic layer),
   `lib/backends` (external-LLM registry: registration key, URL validation, probe, approval states, ladder rung)
   (`remember` + the SHA-256 audit chain + `verifyMemoryChain`). Public API
@@ -91,7 +99,12 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
   `scripts/gen-site-registry.mjs`. A capsule is chainable only through its ports: a step's
   input must match a prior step's output, `text` being the universal port. `invoke.call` is
   recorded ONLY where a manifest documents the call — `via:"none"` + a `gap` note otherwise
-  (apl-development has no functional route yet, so it cannot be chained))
+  (apl-development has no functional route yet, so it cannot be chained); every capsule also
+  names its resident `agent{name,role:"telemetry"}`),
+  `templates.json` (premade capsule chains: `seed{port,label}` + ordered steps whose `from` is
+  the seed or an earlier step — validated against `capsules.json`, then run as Logic wishes;
+  a step's output is never stored, only read from the capsule it names, so a template cannot
+  drift from the registry the way the landing page drifted from its tool list)
 - `serve.mjs` — web dashboard on :4810 (`node serve.mjs`); the tabbed page is
   assembled by `ui/` modules (`ui/page.mjs` + `ui/tabs/<id>.mjs`, plus the standalone
   `ui/logic-page.mjs`/`ui/logic-view.mjs` pair served at `GET /logic`; frozen contract in

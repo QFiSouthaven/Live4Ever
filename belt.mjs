@@ -11,6 +11,7 @@
  *   belt idea add "title" [--complexity X] [--mvp "..."] [--eta X] [--notes "..."]
  *   belt idea list | next | show <id> | link <id> <tool> <action> | status <id> <state>
  *   belt idea build <id> [--dry-run] [--async] [--no-verify] | export [file] | import <file>
+ *   belt template list | show <id> | run <id> [--seed "..."] [--dry-run]
  *   belt remember "text" [--tool id] [--kind label] | belt memory [n] [--grep text] [--tool id]
  *   belt output save <name> [file] | list | copy <name>
  *   belt orchestrate plan|run|status|collect [--queue f] [--jobs N] [--dry-run] [--run id]
@@ -117,6 +118,47 @@ const commands = {
   backup() {
     const { dest, copied } = lib.backupHub();
     console.log(`backed up to ${dest}\n  included: ${copied.join(", ")}`);
+  },
+  // Premade capsule chains (store/templates.json). `run` plans and records; it
+  // does not invoke the tools — see lib/templates.mjs for why.
+  template(args) {
+    const sub = args[0];
+    const opt = parseFlags(args.slice(1));
+    if (sub === "list") {
+      const rows = lib.listTemplates();
+      if (opt.json) { console.log(JSON.stringify({ templates: rows, errors: lib.validateTemplates({ version: 1, templates: rows }) }, null, 2)); return; }
+      if (!rows.length) { console.log("no templates yet — author one in store/templates.json"); return; }
+      console.log(`Live4Ever templates — ${rows.length} chain${rows.length === 1 ? "" : "s"} over the capsule registry\n`);
+      console.log(`${pad("ID", 18)} ${pad("CADENCE", 9)} ${pad("STEPS", 6)} NAME`);
+      console.log("-".repeat(88));
+      for (const t of rows)
+        console.log(`${pad(t.id, 18)} ${pad(String(t.cadence || "-"), 9)} ${pad(String(Array.isArray(t.steps) ? t.steps.length : 0), 6)} ${t.name || ""}`);
+      // a broken template still lists — but say which and why, so a template
+      // that cannot run never looks like one that simply has not been run yet
+      for (const e of lib.validateTemplates({ version: 1, templates: rows })) console.error(`  invalid: ${e}`);
+      return;
+    }
+    if (sub === "show") {
+      if (!args[1] || args[1].startsWith("--")) { console.error("usage: belt template show <id>"); process.exitCode = 1; return; }
+      const t = lib.getTemplate(args[1]);
+      if (!t) { console.error(`no template "${args[1]}"`); process.exitCode = 1; return; }
+      console.log(JSON.stringify(t, null, 2));
+      return;
+    }
+    if (sub === "run") {
+      if (!args[1] || args[1].startsWith("--")) { console.error('usage: belt template run <id> [--seed "..."] [--dry-run]'); process.exitCode = 1; return; }
+      const r = lib.runTemplate(args[1], { seed: typeof opt.seed === "string" ? opt.seed : null, dryRun: opt["dry-run"] === true });
+      if (!r.ok) { console.error(r.message); process.exitCode = 1; return; }
+      console.log(`${r.template.name} — ${r.steps.length} step${r.steps.length === 1 ? "" : "s"}` +
+        (r.wishId ? `, wish ${r.wishId}` : " (dry run — nothing written)"));
+      for (const s of r.steps) {
+        console.log(`  ${pad(s.id, 4)} ${pad(s.capsule, 19)} ${s.title}`);
+        if (s.call) console.log(`       ${pad(s.via, 5)} ${s.call}`);
+      }
+      return;
+    }
+    console.error('usage: belt template list | show <id> | run <id> [--seed "..."] [--dry-run]');
+    process.exitCode = 1;
   },
   async watch(args) {
     const secs = Math.max(2, Number(args[0]) || 5);

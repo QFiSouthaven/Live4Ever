@@ -731,6 +731,18 @@ sleeping E: drive can never stall a planning run.
 
 ---
 
+## 11. Capsules & templates (lib/capsules.mjs, lib/templates.mjs)
+
+`store/capsules.json` is the **capsule registry**: one descriptor per registered tool — identity, `access{url,port,launchArgv}`, `ports{input,output}`, `invoke{via,call,body,reads}`, `requires`, and that tool's named resident `agent{name,role}`. It is authored from `tools/*.tool.json` (plus the Shunt's `MODULE_REGISTRY` for its 22 modules) and consumed by `scripts/gen-site-registry.mjs`, which generates the qfinstall landing page's `src/projects.ts`. Its own `notes` carry the rule that `invoke.call` is written **only** where a manifest documents the call — `via:"none"` plus a `gap` note is the honest answer where there is no route (apl-development), because an invented endpoint is worse than a missing one.
+
+`lib/capsules.mjs` is the read side: `loadCapsules`/`getCapsule` and `canFeed(from, to)` — that port rule as code. `text` is the universal port (everything a capsule produces has a text form, and everything that takes input takes it as text), `none` never feeds and is never fed, equal ports always match. The module never writes: a runtime write would let a value in through a path the generator's validator never saw.
+
+`lib/templates.mjs` chains capsules into **templates** (`store/templates.json`): a `seed{port,label}` plus ordered steps, each naming a capsule and where its input comes from (`"seed"` or an earlier step's id). `validateTemplates` is pure and returns a list of strings, so CLI, tests and any later UI ask the same question the same way (the `lib/validate.mjs` argument, one layer up). Its rules: unique kebab-case ids, a registered capsule per step, no forward references, `canFeed` on every join, a `via:"none"` capsule cannot be a step at all, and a capsule producing `none` must be last. A step's **output is never stored** — it is read from the capsule — which is what stops a template drifting from the registry the way the landing page once drifted from its tool list.
+
+`runTemplate` plans, then materialises the plan as a Logic wish through `addWishProgression` (steps land as `kind:"machine"` carrying `tool`/`action` from the capsule) and appends one `kind:template` memory line. It does not execute the capsules: the Logic layer plans, and a template that invoked four tools to answer one question would be hard to undo. `--dry-run` stops at the plan and writes nothing.
+
+Tests: `test/templates.test.mjs` — the two shipped stores validated against each other; the rule table pinned against a small fake registry so editing a real capsule cannot silently change what the tests mean; the corrupt-store quarantine; and a child-process run proving a dry run writes nothing while a real run writes exactly one wish and one memory line.
+
 ## Reading order
 
 For a new contributor, in this order:
