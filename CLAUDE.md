@@ -84,11 +84,22 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
 the registry may hold remote API keys; listings redact them), `runtime.json` (pids + argv/cwd, written under a transient `runtime.json.lock/` cross-process lock like ideas.json;
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
-  `logs/` (captured stdout/stderr of belt-started tools).
+  `logs/` (captured stdout/stderr of belt-started tools),
+  `capsules.json` (the **capsule registry** — one descriptor per registered tool: identity,
+  `access{url,port,launchArgv}`, `ports{input,output}`, `invoke{via,call,body,reads}`,
+  `requires`; sourced from `tools/*.tool.json` and consumed by
+  `scripts/gen-site-registry.mjs`. A capsule is chainable only through its ports: a step's
+  input must match a prior step's output, `text` being the universal port. `invoke.call` is
+  recorded ONLY where a manifest documents the call — `via:"none"` + a `gap` note otherwise
+  (apl-development has no functional route yet, so it cannot be chained))
 - `serve.mjs` — web dashboard on :4810 (`node serve.mjs`); the tabbed page is
-  assembled by `ui/` modules (`ui/page.mjs` + `ui/tabs/<id>.mjs`, frozen contract in
-  `docs/UI-CONTRACT.md` — shell/styles/page are foundation-owned, tabs own their file). JSON API:
-  `GET /api/state`; `POST /api/start|stop|start-all|stop-all|idea|idea-status|
+  assembled by `ui/` modules (`ui/page.mjs` + `ui/tabs/<id>.mjs`, plus the standalone
+  `ui/logic-page.mjs`/`ui/logic-view.mjs` pair served at `GET /logic`; frozen contract in
+  `docs/UI-CONTRACT.md` — shell/styles/page are foundation-owned, tabs own their file, and
+  only page/shell/logic-page may interpolate `${token}`/`${nonce}`). JSON API:
+  `GET /api/state`; `GET /api/events` (SSE — `sse.mjs` broadcasts `event: changed` from every
+  mutating endpoint; the shell's 5 s poll stays the fallback, the stream is an optimization
+  never a dependency); `POST /api/start|stop|start-all|stop-all|idea|idea-status|
   idea-build|remember|logic-wish|backends-approve|backends-disable|backends-remove|backends-scan`,
   plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
   live wish box; single-flight — concurrent wishes get 409) and `GET /api/backends`
@@ -99,26 +110,40 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
   inline script runs under a per-startup CSP nonce.
 - `scripts/belt-add.mjs` — the manifest generator behind `belt add` (spawned by the
   CLI and MCP `belt_add`); read-only against the scanned project until `--write`.
+- `scripts/orchestrate.mjs` — the queue-driven worker pool behind `belt orchestrate`
+  (argv-spawned headless `claude -p` workers, detached supervisor, state under
+  `store/orchestrate/<runId>/`); `scripts/orchestrate.example.queue.json` is the sample queue.
 - `scripts/services-toml.mjs` — belt → APL service-discovery sync
   (`%LOCALAPPDATA%\swarm\services.toml`; dry-run default, `--check`, `--write`).
+- `scripts/gen-site-registry.mjs` — generates the qfinstall landing page's `src/projects.ts`
+  from `store/capsules.json` (validates unique ids, port/invoke enums, and that a null
+  `call` pairs with `via:"none"`; `--check` exits 1 on drift, `--yes` overwrites a
+  hand-edited target). Reads the store through `lib/paths.mjs`, so `L4E_STORE_DIR` redirects it.
 - `scripts/p0-synthesize.mjs` — runs the P0 Resolution Synthesis agent
   (`E:\P0\p1Oldcomp`) and pushes its verdict into the memory-hub HTTP API (:4820,
   start it first with `belt start memory-hub`).
 - `test/belt.test.mjs` — `node --test test/belt.test.mjs` self-check (manifests, stores, MCP,
   restCall serialization, verify/doWish paths). Use the explicit file path; the dir arg fails here.
   One test only: `node --test --test-name-pattern="<substring>" test/belt.test.mjs`.
+  Other core suites (same explicit-path rule): `test/logic.test.mjs` (Logic step-graph),
+  `test/orchestrate.test.mjs` (worker pool), `test/backends.test.mjs` (external-LLM registry).
   Dashboard frontend pins: `test/ui.test.mjs` (foundation contract), `test/ui-<tab>.test.mjs`
   per tab, `test/sse.test.mjs` (push channel), `test/logic-ui.test.mjs` (standalone /logic).
+- `triSpectra/` — the blind-judge introspection experiment (README-only, designed not yet
+  built; spec mirrored in Belt memory as `kind=triSpectra`). Not a registered tool — no manifest.
 - `.claude/commands/` — `/belt`, `/belt-start`, `/belt-idea`, `/belt-next`,
   `/belt-remember` slash commands.
 - `docs/e2e/` — full reference set (start here for depth): `cli-reference.md`
   (every command/flag), `core-internals.md` (lib/* flows + accepted security
   residuals), `mcp-integration.md`
-  (all 23 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
+  (all 24 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
   (HTTP API + store formats), `runbook.md` (ops/troubleshooting); `docs/UI-CONTRACT.md`
   (the frozen tab/shell contract for the dashboard frontend). After editing
   any doc with `file.mjs:NNN` citations, run `node scripts/check-doc-refs.mjs` —
   it verifies every citation's target line actually contains the symbol cited.
+- `docs/` beyond `e2e/`: `DASHBOARD.md` (page tour), `SERVICES-TOML.md` (APL sync),
+  `MORNING-REPORT.md`/`EVENING-REPORT.md` (point-in-time reports), `ai-frontend-agents.md`
+  and `eyecandy-research.md` (the 2026-12-15/16 frontend research the recent `ui/` commits came from).
 
 ## Registered tools (see `belt list` for live status)
 
@@ -172,5 +197,6 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
    reads/writes those dirs, not the hub defaults (warns once at import).
    `L4E_BACKUP_DIR` redirects `belt backup`'s output root; `L4E_LMSTUDIO_BASE`/
    `L4E_OLLAMA_BASE` redirect the LLM backends; `L4E_LOCK_STALE_MS` sets the
-   store-lock stale window == waiter budget (default 10000 ms) (these do NOT
-   trigger the import warning).
+   store-lock stale window == waiter budget (default 10000 ms); `L4E_SITE_DIR` points
+   `scripts/gen-site-registry.mjs` at the qfinstall checkout (default
+   `C:\Users\Falki\Documents\code`) (these do NOT trigger the import warning).

@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-17",
+  "source": "tools/*.tool.json (identity, access, requires) + aether-shunt MODULE_REGISTRY (modules)",
+  "notes": [
+    "The belt's capsule registry: one descriptor per registered tool, consumed by the",
+    "qfinstall landing page via scripts/gen-site-registry.mjs and, later, by the executor.",
+    "A capsule is chainable only through its ports: a step's input must match a prior",
+    "step's output. `text` is the universal port — anything that emits text can feed",
+    "anything that takes text. `invoke.call` is recorded ONLY where the manifest actually",
+    "documents the call; an invented endpoint is worse than a missing one."
+  ],
+  "portTypes": ["text", "file", "app", "memory", "shell", "none"],
+  "capsules": [
+    {
+      "id": "prompt-enhancer",
+      "label": "Enhance",
+      "name": "Prompt Enhancer (APL)",
+      "icon": "M12 3l1.9 4.9L19 9.8l-5.1 1.9L12 17l-1.9-5.3L5 9.8l5.1-1.9L12 3zM18.5 15l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z",
+      "summary": "Multi-pass AI prompt enhancer: Intent, Weakness, Rewrite, Score, with Persona, Magnitude and SoT transforms.",
+      "capabilities": ["4-pass enhance", "Persona/Magnitude/SoT", "NiceGUI studio", "REST /api/runs"],
+      "kind": "service",
+      "status": "runnable",
+      "access": {
+        "url": "http://127.0.0.1:8765",
+        "port": 8765,
+        "launchArgv": [".venv\\Scripts\\enhancer.exe", "ui"]
+      },
+      "ports": { "input": "text", "output": "text" },
+      "invoke": {
+        "via": "cli",
+        "call": "enhancer enhance \"{input}\"",
+        "reads": "GET /api/runs"
+      },
+      "requires": ["lm-studio:1234", "venv"]
+    },
+    {
+      "id": "round-robin",
+      "label": "Dialogue",
+      "name": "Round-Robin (APL)",
+      "icon": "M5 9a7 7 0 0 1 12-2l2 2M19 5v4h-4M19 15a7 7 0 0 1-12 2l-2-2M5 19v-4h4",
+      "summary": "Two-LLM dialogue over LM Studio LM Link, where the model name picks the machine, plus the Charlie sandbox summarizer.",
+      "capabilities": ["Two-LLM dialogue", "LM Link routing", "REST + WebSocket", "Charlie summarizer"],
+      "kind": "service",
+      "status": "runnable",
+      "access": {
+        "url": "http://127.0.0.1:8766",
+        "port": 8766,
+        "launchArgv": [".venv\\Scripts\\python.exe", "app.py"]
+      },
+      "ports": { "input": "text", "output": "text" },
+      "invoke": {
+        "via": "ws",
+        "call": "ws://127.0.0.1:8766/ws",
+        "reads": "GET /api/peers"
+      },
+      "requires": ["lm-studio:1234", "venv"]
+    },
+    {
+      "id": "apl-development",
+      "label": "Code",
+      "name": "Development (APL)",
+      "icon": "m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15",
+      "summary": "LLM code builder from the APL umbrella, the third sibling next to prompt-enhancer and round-robin.",
+      "capabilities": ["Code generation", "REST /api/health", "APL sibling"],
+      "kind": "service",
+      "status": "runnable",
+      "access": {
+        "url": "http://127.0.0.1:8767",
+        "port": 8767,
+        "launchArgv": [".venv\\Scripts\\python.exe", "app.py"]
+      },
+      "ports": { "input": "text", "output": "text" },
+      "invoke": {
+        "via": "none",
+        "call": null,
+        "reads": "GET /api/health, GET /api/peers",
+        "gap": "Manifest documents health/peers only — no functional codegen endpoint, so this capsule cannot be chained until one is documented."
+      },
+      "requires": ["lm-studio:1234", "venv"]
+    },
+    {
+      "id": "aether-shunt",
+      "label": "Shunt",
+      "name": "Aether Shunt OS v3",
+      "icon": "M12 4.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM5 15.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM19 15.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM10.6 8.6 6.4 14.4M13.4 8.6l4.2 5.8M7.5 18h9",
+      "summary": "Local-first Cognitive OS SPA. Every module below is a route in this one app; data stays client-side in IndexedDB.",
+      "capabilities": ["Text transformation", "Planning", "Multi-agent sim", "Local LLM proxy", "Bridge pairing", "IndexedDB state"],
+      "kind": "web-app",
+      "status": "runnable",
+      "access": {
+        "url": "http://localhost:3000",
+        "port": 3000,
+        "launchArgv": ["cmd.exe", "/c", "npm.cmd", "run", "dev"]
+      },
+      "ports": { "input": "text", "output": "text" },
+      "invoke": {
+        "via": "ui",
+        "call": "http://localhost:3000",
+        "note": "Amplify is the text-in/text-out core (submitShunt(AMPLIFY, input)); programmatic access runs through the aether-bridge MCP mount, not a REST route."
+      },
+      "requires": ["node_modules"],
+      "modules": [
+        { "name": "Dashboard", "description": "System Overview & Launchpad" },
+        { "name": "Missions", "description": "Tactical Task Orchestrator" },
+        { "name": "Uplink", "description": "Multi-Socket Edge Hub" },
+        { "name": "Computer", "description": "System Operations & Shell Gen" },
+        { "name": "Shunt", "description": "Text Transformation Engine" },
+        { "name": "Weaver", "description": "Strategic Planning Module" },
+        { "name": "Chat", "description": "Direct Neural Interface" },
+        { "name": "App Forge", "description": "Build Standalone Shunt Applications" },
+        { "name": "Foundry", "description": "Multi-Agent Simulation Lab" },
+        { "name": "Ecosystem", "description": "Corporate Agent World Map" },
+        { "name": "Persistent Dev", "description": "Your Dedicated AI Developer" },
+        { "name": "Vision", "description": "Multimodal Analysis Unit" },
+        { "name": "Serendipity", "description": "Innovation Generator" },
+        { "name": "HAL 9000", "description": "Experimental Interface" },
+        { "name": "Jobs", "description": "Asynchronous Job Runner" },
+        { "name": "Oraculum", "description": "System Telemetry & Insights" },
+        { "name": "Chronicle", "description": "Version Control History" },
+        { "name": "Knowledge", "description": "Vector Knowledge Management" },
+        { "name": "Deploy", "description": "Deployment Manager" },
+        { "name": "Agent Builder", "description": "Self-Reflective Workspace" },
+        { "name": "Plan", "description": "Subscription Management" },
+        { "name": "Settings", "description": "System Configuration" }
+      ]
+    },
+    {
+      "id": "aether-bridge",
+      "label": "Bridge",
+      "name": "Aether Bridge (MCP daemon)",
+      "icon": "M3 18h18M4.5 18a7.5 7.5 0 0 1 15 0M9 18a3 3 0 0 1 6 0M8 18v3M16 18v3",
+      "summary": "Zero-dep Node MCP daemon: real shell and filesystem execution, mounts stdio MCP servers, runs the autonomy engines.",
+      "capabilities": ["/bridge/exec", "/bridge/fs/read", "/bridge/mcp/*", "stdio MCP mounts", "token auth"],
+      "kind": "daemon",
+      "status": "runnable",
+      "access": {
+        "url": "http://127.0.0.1:4805",
+        "port": 4805,
+        "launchArgv": ["cmd.exe", "/c", "bridge\\start-bridge.bat"]
+      },
+      "ports": { "input": "shell", "output": "text" },
+      "invoke": {
+        "via": "rest",
+        "call": "POST /bridge/exec",
+        "body": { "command": "{input}" },
+        "reads": "GET /bridge/fs/read?path={file}",
+        "auth": "bridge/data/token.txt"
+      },
+      "requires": ["node_modules"]
+    },
+    {
+      "id": "drive-app-builder",
+      "label": "Apps",
+      "name": "Drive App Builder (remix v3)",
+      "icon": "M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM4 7.5l8 4.5 8-4.5M12 12v9",
+      "summary": "Local-first AI app factory: spec ingestion, Kanban tasks, build, auto-repair loop, export and Tauri packaging. No cloud.",
+      "capabilities": ["spec to tasks", "auto-repair x3", "export / ZIP", "Tauri packaging", "verify-build job"],
+      "kind": "web-app",
+      "status": "runnable",
+      "access": {
+        "url": "http://localhost:3210",
+        "port": 3210,
+        "launchArgv": ["cmd.exe", "/c", "npx.cmd", "tsx", "server.ts"]
+      },
+      "ports": { "input": "text", "output": "app" },
+      "invoke": {
+        "via": "rest",
+        "call": "POST /api/build-task",
+        "body": { "task": "{input}" },
+        "reads": "GET /api/health, GET /api/verify-build/{jobId}"
+      },
+      "requires": ["node_modules"],
+      "frozen": "port 3210 is FROZEN — the Aether bridge expects it"
+    },
+    {
+      "id": "memory-hub",
+      "label": "Memory",
+      "name": "P0 Root Memory Hub",
+      "icon": "M12 3c4.4 0 8 1.3 8 3v12c0 1.7-3.6 3-8 3s-8-1.3-8-3V6c0-1.7 3.6-3 8-3zM4 6c0 1.7 3.6 3 8 3s8-1.3 8-3M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+      "summary": "File-based multi-agent memory: a root memory.json registry plus per-project folders, and a synthesis agent that reads src trees.",
+      "capabilities": ["root memory.json", "per-project folders", "synthesis agent", "HTTP :4820"],
+      "kind": "service",
+      "status": "runnable",
+      "access": {
+        "url": "http://127.0.0.1:4820/health",
+        "port": 4820,
+        "launchArgv": ["node", "E:\\P0\\memory-api.js"]
+      },
+      "ports": { "input": "text", "output": "memory" },
+      "invoke": {
+        "via": "rest",
+        "call": "POST /remember",
+        "body": { "text": "{input}" },
+        "reads": "GET /memory, GET /memory/{project}"
+      },
+      "requires": [],
+      "degrades": "E: may be absent on other machines — the hub degrades gracefully"
+    },
+    {
+      "id": "foundry-player",
+      "label": "Foundry",
+      "name": "Foundry Player (agent suite)",
+      "icon": "M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0zM10 8.5v7l6-3.5-6-3.5z",
+      "summary": "Zero-dependency Python local-LLM agent suite: codex-clone CLI, supervisor router, conductor mission queue, 9-tool harness and Tkinter GUI.",
+      "capabilities": ["codex-clone CLI", "supervisor router", "mission queue", "9-tool harness", "Tkinter GUI"],
+      "kind": "suite",
+      "status": "runnable",
+      "access": {
+        "url": null,
+        "port": null,
+        "launchArgv": ["cmd.exe", "/c", "run.bat", "--gui"]
+      },
+      "ports": { "input": "text", "output": "text" },
+      "invoke": {
+        "via": "cli",
+        "call": "run.bat --task \"{input}\"",
+        "alt": "run.bat --quick \"{input}\" (direct harness, no routing)"
+      },
+      "requires": ["lm-studio:1234"]
+    }
+  ]
+}
