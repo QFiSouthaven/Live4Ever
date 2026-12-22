@@ -213,17 +213,17 @@
       "summary": "Zero-dependency Python local-LLM agent suite: codex-clone CLI, supervisor router, conductor mission queue, 9-tool harness and Tkinter GUI.",
       "capabilities": ["codex-clone CLI", "supervisor router", "mission queue", "9-tool harness", "Tkinter GUI"],
       "kind": "suite",
-      "status": "runnable",
+      "status": "mcp-only",
       "access": {
         "url": null,
         "port": null,
-        "launchArgv": ["cmd.exe", "/c", "run.bat", "--gui"]
+        "launchArgv": ["python3", "/home/falki/projects/foundry-player/App5/mcp_server.py"]
       },
       "ports": { "input": "text", "output": "text" },
       "invoke": {
-        "via": "cli",
-        "call": "run.bat --task \"{input}\"",
-        "alt": "run.bat --quick \"{input}\" (direct harness, no routing)"
+        "via": "mcp",
+        "call": "mcp:foundry-harness",
+        "alt": "mcp:foundry-conductor (mission_submit/list/result/cancel)"
       },
       "requires": ["lm-studio:1234"]
     }

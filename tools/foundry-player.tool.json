@@ -1,18 +1,16 @@
 {
   "id": "foundry-player",
   "name": "Foundry Player (agent suite)",
-  "path": "C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player",
+  "path": "/home/falki/projects/foundry-player",
   "kind": "suite",
   "summary": "Zero-dependency Python local-LLM agent suite: App2 codex-clone CLI, App3 supervisor router, App4 conductor mission queue (machine-verified acceptance), App5 Foundry harness (9-tool agent + MCP server + Tkinter GUI), App6 client-finder.",
   "capabilities": [
-    "run.bat --gui (Tkinter unifying UI) | --task \"...\" (auto-routed) | --quick \"...\" (direct harness) | --queue | --status | --selftest",
-    "MCP servers: App5/mcp_server.py, App4/mcp_server.py (stdio)",
+    "MCP servers — the agent-facing seam on Linux: App5/mcp_server.py (9 tools: fs_read, fs_write, mem, ...) and App4/mcp_server.py (mission_submit/list/result/cancel), both stdio",
+    "run.bat --gui (Tkinter unifying UI) | --task \"...\" (auto-routed) | --quick \"...\" (direct harness) | --queue | --status | --selftest — DOS batch, Windows side only",
     "mission JSON drop-queue: App4/missions/inbox/ with file_exists/file_contains/answer_contains checks",
     "shared memory ledger: App5/memory/ledger.json; jailed workspace App5/workspace/"
   ],
-  "run": {
-    "argv": ["cmd.exe", "/c", "C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat", "--gui"]
-  },
+  "run": null,
   "health": null,
   "requires": {},
   "docs": [
@@ -20,15 +18,15 @@
     "App4/README.md",
     "App3/README_SIMPLE.md"
   ],
-  "status": "runnable",
+  "status": "mcp-only",
   "tags": [
     "agents",
     "python",
     "mcp",
     "gui"
   ],
-  "notes": "Pure stdlib Python 3.10+, needs LM Studio :1234 with a model loaded (harness_config.json model is blank = auto-detect picks first loaded model via detect_model). Tidied 2026-12-10: App6 code moved from App5\\Leads\\App6 into App6\\client-finder (reference-checked, nothing imported the old path), start-harness.bat recreated as run.bat --quick wrapper, top-level README.md added. Model pin blanked 2026-12-10 (old pin qwen3.6-35b-a3b-... was no longer loaded anyway); selftest 6/6 after.",
+  "notes": "Migrated to Linux 2026-12-22: copied from C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player (git 92c17b2, no remote; its 69 uncommitted files came along unchanged) to /home/falki/projects/foundry-player. run is null on purpose — the suite has no long-lived process form here. Both MCP servers are stdio and lib/tools.mjs:285 spawns with stdin=/dev/null, so `python3 App5/mcp_server.py` logs 'stdin closed, exiting.' and exits 0; the Tkinter GUI needs python3-tk, which isn't installed (installing it needs sudo). Consume it through the MCP servers registered at user scope instead: foundry-harness (App5) and foundry-conductor (App4). All three selftests pass on Linux: App5/harness.py 10/10, App5/mcp_server.py 6/6, App4/mcp_server.py 9/9. LM Studio :1234 is NOT reachable from WSL (NAT networking, http 000) — harness.py --selftest still passes because it starts its own App5/mock_server.py. Earlier history: pure stdlib Python 3.10+; harness_config.json model is blank = auto-detect picks the first loaded model; tidied 2026-12-10 (App6 moved from App5\\Leads\\App6 into App6\\client-finder, start-harness.bat recreated as a run.bat --quick wrapper, top-level README.md added, model pin blanked — the old qwen3.6-35b-a3b-... pin was no longer loaded anyway).",
   "test": {
-    "argv": ["cmd.exe", "/c", "C:\\Dev\\Claude\\BACKUP'\\Player-big update\\player\\run.bat", "--selftest"]
+    "argv": ["python3", "/home/falki/projects/foundry-player/App5/mcp_server.py", "--selftest"]
   }
 }
