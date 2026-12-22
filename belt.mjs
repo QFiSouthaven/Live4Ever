@@ -109,10 +109,15 @@ const commands = {
         if (!(await lib.portOpen(t.run.port))) { console.error(`${id} is running but :${t.run.port} never opened — opening anyway`); process.exitCode = 1; }
       }
     }
-    // S2: no shell — validate the scheme, then hand the URL to explorer.exe
-    // directly (the `start` builtin needed a cmd.exe; explorer.exe doesn't)
+    // S2: no shell — validate the scheme, then hand the URL to the platform's
+    // opener directly (the `start` builtin needed a cmd.exe; explorer.exe doesn't).
+    // On posix the opener is xdg-open; a missing one must surface as a message,
+    // not an unhandled 'error' event on the spawned child.
     if (!/^https?:\/\//i.test(url)) { console.error(`refusing to open non-http(s) url: ${url}`); process.exitCode = 1; return; }
-    spawn("explorer.exe", [url], { stdio: "ignore", windowsHide: true });
+    const opener = process.platform === "win32" ? "explorer.exe"
+      : process.platform === "darwin" ? "open" : "xdg-open";
+    spawn(opener, [url], { stdio: "ignore", windowsHide: true })
+      .on("error", (e) => console.error(`could not open ${url} via ${opener}: ${e.message}`));
     console.log(`opened ${url}`);
   },
   backup() {
