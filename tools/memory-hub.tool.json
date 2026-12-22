@@ -1,7 +1,7 @@
 {
   "id": "memory-hub",
   "name": "P0 Root Memory Hub",
-  "path": "E:\\P0",
+  "path": "/home/falki/projects/P0",
   "kind": "memory",
   "summary": "File-based multi-agent memory hub: root memory.json registry + per-project memory/ folders (blueprint, issues, agents, snapshots, ledger.jsonl). Resolution Synthesis agent statically analyzes src trees.",
   "capabilities": [
@@ -12,7 +12,7 @@
     "require()-able API: memory/manager.js exports addIssue/addAgentLog/addSnapshot/initProject",
     "belt 'remember' mirrors into its activityLog"
   ],
-  "run": { "argv": ["node", "E:\\P0\\memory-api.js"], "port": 4820, "open": "http://127.0.0.1:4820/health" },
+  "run": { "argv": ["node", "/home/falki/projects/P0/memory-api.js"], "port": 4820, "open": "http://127.0.0.1:4820/health" },
   "health": "http://127.0.0.1:4820/health",
   "requires": {},
   "docs": ["p1Oldcomp/README.md", "memory.json"],

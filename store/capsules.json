@@ -192,7 +192,7 @@
       "access": {
         "url": "http://127.0.0.1:4820/health",
         "port": 4820,
-        "launchArgv": ["node", "E:\\P0\\memory-api.js"]
+        "launchArgv": ["node", "/home/falki/projects/P0/memory-api.js"]
       },
       "ports": { "input": "text", "output": "memory" },
       "invoke": {
