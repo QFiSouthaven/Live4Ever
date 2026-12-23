@@ -7,11 +7,15 @@ store/backend-reg.key
 store/test-results.json
 store/logs/
 store/orchestrate/
+# generated artifacts (dashboard snapshots, fanout run dirs, probe reports) — ~7 MB,
+# regenerable by `belt output save` / a dashboard run, so not repo state
+store/outputs/
 backups/
 .wrangler/
 # user Logic-layer progression transcripts (real wishes, not repo state)
 store/logic.json
 *.tmp-*
+*.bak-*
 .claude/scheduled_tasks.lock
 
 # OS/editor cruft
