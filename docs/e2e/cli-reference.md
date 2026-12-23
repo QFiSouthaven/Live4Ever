@@ -28,6 +28,7 @@ How the belt finds and tracks tools (manifests, `store/runtime.json`, pid-identi
 | `belt remember "text" [--tool id] [--kind label]` | Append a chained entry to the shared memory log |
 | `belt memory [n] [--grep t] [--tool id]` | Read/search the shared memory log |
 | `belt output save\|list\|copy` | Manage saved artifacts in `store/outputs/` |
+| `belt template list\|show\|run <id> [--seed "..."] [--dry-run]` | Run a premade capsule chain from `store/templates.json` |
 | `belt add <path> [--id slug] [--port N] [--write]` | Draft a manifest for a new project |
 | `belt orchestrate plan\|run\|status\|collect [--queue f] [--jobs N] [--dry-run] [--run id]` | Queue-driven worker pool (headless `claude -p` workers) |
 | `belt backends list\|key\|register\|approve\|disable\|remove\|probe\|scan` | External LLM backend registry (the halogen connection point) |
@@ -435,6 +436,28 @@ belt output copy <name>
 belt output save notes.txt C:\temp\notes.txt
 belt output list
 belt output copy report-2026-12-12.md
+```
+
+## belt template
+
+Run a premade chain over the capsule registry (`store/templates.json`, `lib/templates.mjs`).
+
+```
+belt template list [--json]
+belt template show <id>
+belt template run <id> [--seed "..."] [--dry-run]
+```
+
+- `list` — every template with its cadence and step count. Validation errors go to stderr: a template that *cannot* run must never look like one that simply hasn't been run yet. `--json` returns `{templates, errors}`.
+- `show` — one template as JSON.
+- `run` — validates the chain against `store/capsules.json`, materialises it as a Logic wish (`store/logic.json`) and appends one `kind:template` memory line. It does **not** invoke the tools — the Logic layer plans, and executing a chain is a separate decision. `--dry-run` prints the plan and writes nothing; a real run needs `--seed`.
+
+A step names a capsule and where its input comes from (`"seed"`, or an earlier step's id). The step's *output* is never stored — it is whatever the capsule declares — so a template cannot drift from the registry the way the landing page once drifted from its tool list. Shipped: `daily-amplify` (amplify → plan → remember), `prompt-to-app` (enhance → build), `shell-to-note` (run on the bridge → record).
+
+```bat
+belt template list
+belt template run daily-amplify --seed "tidy up my notes about the M5" --dry-run
+belt template run prompt-to-app --seed "a todo app with tags"
 ```
 
 ## belt add

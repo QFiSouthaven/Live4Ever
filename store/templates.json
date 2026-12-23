@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-17",
+  "source": "authored chains over store/capsules.json — every step's input must be the seed or an earlier step's output, checked against lib/capsules.mjs canFeed()",
+  "templates": [
+    {
+      "id": "daily-amplify",
+      "name": "Morning amplify",
+      "summary": "The flow the belt exists for: a vague prompt goes into the Shunt, comes back amplified, gets planned, and lands in memory.",
+      "cadence": "daily",
+      "status": "authored",
+      "seed": { "port": "text", "label": "the vague prompt you would type into the Shunt" },
+      "steps": [
+        { "id": "s1", "title": "Amplify the prompt", "capsule": "aether-shunt", "from": "seed" },
+        { "id": "s2", "title": "Plan from the amplified prompt", "capsule": "aether-shunt", "from": "s1" },
+        { "id": "s3", "title": "File the plan in memory", "capsule": "memory-hub", "from": "s2" }
+      ]
+    },
+    {
+      "id": "prompt-to-app",
+      "name": "Enhance, then build",
+      "summary": "Take a rough prompt through the enhancer's four passes and hand the result to the builder as a build task.",
+      "cadence": "adhoc",
+      "status": "authored",
+      "seed": { "port": "text", "label": "the rough prompt to enhance" },
+      "steps": [
+        { "id": "s1", "title": "Enhance the prompt", "capsule": "prompt-enhancer", "from": "seed" },
+        { "id": "s2", "title": "Build an app from the enhanced prompt", "capsule": "drive-app-builder", "from": "s1" }
+      ]
+    },
+    {
+      "id": "shell-to-note",
+      "name": "Run it, then record it",
+      "summary": "Run a command through the bridge and file its output, so a one-off shell result stops living only in scrollback.",
+      "cadence": "adhoc",
+      "status": "authored",
+      "seed": { "port": "shell", "label": "the command to run" },
+      "steps": [
+        { "id": "s1", "title": "Run the command on the bridge", "capsule": "aether-bridge", "from": "seed" },
+        { "id": "s2", "title": "Record the output", "capsule": "memory-hub", "from": "s1" }
+      ]
+    }
+  ]
+}

@@ -208,6 +208,25 @@
       "status": "built",
       "createdAt": "2026-12-14T19:58:43.794Z",
       "updatedAt": "2026-12-15T05:23:54.932Z"
+    },
+    {
+      "id": "idea-mxoltqi5",
+      "title": "AI Frontend UI Canva editor - drag and drop visual editor for web pages with AI assist",
+      "notes": "created by belt do — routed via llm: It is the local-first AI app factory for building, repairing, and packaging web apps from specs.",
+      "complexity": null,
+      "mvp": null,
+      "eta": null,
+      "linkedActions": [],
+      "status": "new",
+      "createdAt": "2026-12-15T11:14:34.733Z",
+      "build": {
+        "startedAt": "2026-12-15T12:10:25.908Z",
+        "builder": "drive-app-builder",
+        "phase": "failed",
+        "error": "builder returned 500: {\"error\":\"HTTP Error from Local LLM server: 400 Bad Request — Server said: {\\\"error\\\":{\\\"message\\\":\\\"'qwen3guard-stream-0.6b' is a streaming guard: it answers no request of its own, so not on /v1/chat/completions. Name it in the `guard` field of a /v1/chat/completions request (or the X-Halogen-Guard",
+        "failedAt": "2026-12-15T12:15:06.023Z"
+      },
+      "updatedAt": "2026-12-15T12:15:06.023Z"
     }
   ]
 }

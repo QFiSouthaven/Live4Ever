@@ -9,6 +9,7 @@
  */
 import { CSS } from "./styles.mjs";
 import { shellHtml, shellClient } from "./shell.mjs";
+import { tab as home } from "./tabs/home.mjs";
 import { tab as overview } from "./tabs/overview.mjs";
 import { tab as tools } from "./tabs/tools.mjs";
 import { tab as ideas } from "./tabs/ideas.mjs";
@@ -18,7 +19,7 @@ import { tab as outputs } from "./tabs/outputs.mjs";
 import { tab as backends } from "./tabs/backends.mjs";
 import { tab as doctor } from "./tabs/doctor.mjs";
 
-const TABS = [overview, tools, ideas, logic, memory, outputs, backends, doctor].sort(
+const TABS = [home, overview, tools, ideas, logic, memory, outputs, backends, doctor].sort(
   (a, b) => a.order - b.order
 );
 

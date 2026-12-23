@@ -32,5 +32,7 @@ export * from "./lib/routing.mjs";
 export * from "./lib/ideas.mjs";
 export * from "./lib/wish.mjs";
 export * from "./lib/memory.mjs";
+export * from "./lib/capsules.mjs";
+export * from "./lib/templates.mjs";
 export * from "./lib/logic/graph.mjs";
 export * from "./lib/logic/progression.mjs";

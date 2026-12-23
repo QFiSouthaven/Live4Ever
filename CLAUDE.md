@@ -14,7 +14,8 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   status | doctor [--json] | logs <id> | call <id> <METHOD> <path> [body] [--start] [--allow-any-file]
   [--save [name] (warns before overwriting)] | route "wish" [--no-llm] | do "wish" [--dry-run] [--no-llm] [--no-build] | llm "prompt" | open <id> (waits up to ~2 min for the port) | watch [secs] |
   backup | report | serve | test [<id|--all>] | orchestrate <plan|run|status|collect> [--queue f] [--jobs N] [--dry-run] [--run id] |
-  backends <list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>|scan [--subnet=..] [--ports=a,b] [--approve]> | json` (test with an id runs that
+  backends <list|key|register <name> <url> [key]|approve <id>|disable <id>|remove <id>|probe <id>|scan [--subnet=..] [--ports=a,b] [--approve]> |
+  template <list|show|run> | json` (test with an id runs that
   tool's own suite, killed after 10 min if hung; backup nudges you to prune once
   `backups/` holds >10 snapshots; `json` dumps tools+ideas+backends for machine use). `call --start` auto-starts the tool and waits for its port (90s); `call` `@file` bodies are confined to the hub unless `--allow-any-file`; `doctor` counts an open port
   as an issue (exits 1 while tools are running), verifies the memory audit
@@ -43,12 +44,19 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
   `remember "text" [--tool id] [--kind label]`, `memory [n] [--grep t] [--tool id]`
   (entries carry `tool`/`kind` tags; buildIdea auto-logs build outcomes), `output save|list|copy`,
   `add <path>` (draft manifest). `list/status --json` for machine use.
+  `template list|show|run <id> [--seed "…"] [--dry-run]` runs a premade capsule chain from
+  `store/templates.json`: `run` validates the chain against the capsule registry, materialises
+  it as a Logic wish and records it in memory — it does NOT invoke the tools (the Logic layer
+  plans; executing a chain is a separate decision, and a template that ran four tools to answer
+  one question would be hard to undo). `run --dry-run` prints the plan and writes nothing.
 - `lib.mjs` — façade re-exporting the split core `lib/` (import `./lib.mjs` for
   scripting either way): `lib/paths` (dirs + `L4E_*` seams), `lib/validate`
   (shared input guards — idea enums, bool coercion, text caps — used identically
   by CLI/serve/MCP), `lib/store` (atomic JSON + the mkdir lock), `lib/tools`
   (lifecycle: argv spawns, fail-closed kill, doctor), `lib/net` (loopback-pinned
   `restCall`), `lib/llm`, `lib/routing`, `lib/ideas`, `lib/wish`, `lib/memory`,
+  `lib/capsules` (registry read side: `loadCapsules`/`getCapsule` + the `canFeed` port-match rule),
+  `lib/templates` (premade chains over capsules: validate / plan / run),
   `lib/logic` (step-graph store + `runWishProgression` — the Logic layer),
   `lib/backends` (external-LLM registry: registration key, URL validation, probe, approval states, ladder rung)
   (`remember` + the SHA-256 audit chain + `verifyMemoryChain`). Public API
@@ -84,11 +92,27 @@ only Node built-ins + `node --test`); don't add npm deps here, tools carry their
 the registry may hold remote API keys; listings redact them), `runtime.json` (pids + argv/cwd, written under a transient `runtime.json.lock/` cross-process lock like ideas.json;
   dead-pid records auto-prune on every `belt status` — the store self-heals
   after crashes/reboots),
-  `logs/` (captured stdout/stderr of belt-started tools).
+  `logs/` (captured stdout/stderr of belt-started tools),
+  `capsules.json` (the **capsule registry** — one descriptor per registered tool: identity,
+  `access{url,port,launchArgv}`, `ports{input,output}`, `invoke{via,call,body,reads}`,
+  `requires`; sourced from `tools/*.tool.json` and consumed by
+  `scripts/gen-site-registry.mjs`. A capsule is chainable only through its ports: a step's
+  input must match a prior step's output, `text` being the universal port. `invoke.call` is
+  recorded ONLY where a manifest documents the call — `via:"none"` + a `gap` note otherwise
+  (apl-development has no functional route yet, so it cannot be chained); every capsule also
+  names its resident `agent{name,role:"telemetry"}`),
+  `templates.json` (premade capsule chains: `seed{port,label}` + ordered steps whose `from` is
+  the seed or an earlier step — validated against `capsules.json`, then run as Logic wishes;
+  a step's output is never stored, only read from the capsule it names, so a template cannot
+  drift from the registry the way the landing page drifted from its tool list)
 - `serve.mjs` — web dashboard on :4810 (`node serve.mjs`); the tabbed page is
-  assembled by `ui/` modules (`ui/page.mjs` + `ui/tabs/<id>.mjs`, frozen contract in
-  `docs/UI-CONTRACT.md` — shell/styles/page are foundation-owned, tabs own their file). JSON API:
-  `GET /api/state`; `POST /api/start|stop|start-all|stop-all|idea|idea-status|
+  assembled by `ui/` modules (`ui/page.mjs` + `ui/tabs/<id>.mjs`, plus the standalone
+  `ui/logic-page.mjs`/`ui/logic-view.mjs` pair served at `GET /logic`; frozen contract in
+  `docs/UI-CONTRACT.md` — shell/styles/page are foundation-owned, tabs own their file, and
+  only page/shell/logic-page may interpolate `${token}`/`${nonce}`). JSON API:
+  `GET /api/state`; `GET /api/events` (SSE — `sse.mjs` broadcasts `event: changed` from every
+  mutating endpoint; the shell's 5 s poll stays the fallback, the stream is an optimization
+  never a dependency); `POST /api/start|stop|start-all|stop-all|idea|idea-status|
   idea-build|remember|logic-wish|backends-approve|backends-disable|backends-remove|backends-scan`,
   plus `/api/do {wish, dryRun?}` → doWish (the ideas panel's
   live wish box; single-flight — concurrent wishes get 409) and `GET /api/backends`
@@ -99,26 +123,40 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
   inline script runs under a per-startup CSP nonce.
 - `scripts/belt-add.mjs` — the manifest generator behind `belt add` (spawned by the
   CLI and MCP `belt_add`); read-only against the scanned project until `--write`.
+- `scripts/orchestrate.mjs` — the queue-driven worker pool behind `belt orchestrate`
+  (argv-spawned headless `claude -p` workers, detached supervisor, state under
+  `store/orchestrate/<runId>/`); `scripts/orchestrate.example.queue.json` is the sample queue.
 - `scripts/services-toml.mjs` — belt → APL service-discovery sync
   (`%LOCALAPPDATA%\swarm\services.toml`; dry-run default, `--check`, `--write`).
+- `scripts/gen-site-registry.mjs` — generates the qfinstall landing page's `src/projects.ts`
+  from `store/capsules.json` (validates unique ids, port/invoke enums, and that a null
+  `call` pairs with `via:"none"`; `--check` exits 1 on drift, `--yes` overwrites a
+  hand-edited target). Reads the store through `lib/paths.mjs`, so `L4E_STORE_DIR` redirects it.
 - `scripts/p0-synthesize.mjs` — runs the P0 Resolution Synthesis agent
   (`E:\P0\p1Oldcomp`) and pushes its verdict into the memory-hub HTTP API (:4820,
   start it first with `belt start memory-hub`).
 - `test/belt.test.mjs` — `node --test test/belt.test.mjs` self-check (manifests, stores, MCP,
   restCall serialization, verify/doWish paths). Use the explicit file path; the dir arg fails here.
   One test only: `node --test --test-name-pattern="<substring>" test/belt.test.mjs`.
+  Other core suites (same explicit-path rule): `test/logic.test.mjs` (Logic step-graph),
+  `test/orchestrate.test.mjs` (worker pool), `test/backends.test.mjs` (external-LLM registry).
   Dashboard frontend pins: `test/ui.test.mjs` (foundation contract), `test/ui-<tab>.test.mjs`
   per tab, `test/sse.test.mjs` (push channel), `test/logic-ui.test.mjs` (standalone /logic).
+- `triSpectra/` — the blind-judge introspection experiment (README-only, designed not yet
+  built; spec mirrored in Belt memory as `kind=triSpectra`). Not a registered tool — no manifest.
 - `.claude/commands/` — `/belt`, `/belt-start`, `/belt-idea`, `/belt-next`,
   `/belt-remember` slash commands.
 - `docs/e2e/` — full reference set (start here for depth): `cli-reference.md`
   (every command/flag), `core-internals.md` (lib/* flows + accepted security
   residuals), `mcp-integration.md`
-  (all 23 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
+  (all 24 MCP tools + wiring), `tool-reference.md` (per-tool), `dashboard-and-data.md`
   (HTTP API + store formats), `runbook.md` (ops/troubleshooting); `docs/UI-CONTRACT.md`
   (the frozen tab/shell contract for the dashboard frontend). After editing
   any doc with `file.mjs:NNN` citations, run `node scripts/check-doc-refs.mjs` —
   it verifies every citation's target line actually contains the symbol cited.
+- `docs/` beyond `e2e/`: `DASHBOARD.md` (page tour), `SERVICES-TOML.md` (APL sync),
+  `MORNING-REPORT.md`/`EVENING-REPORT.md` (point-in-time reports), `ai-frontend-agents.md`
+  and `eyecandy-research.md` (the 2026-12-15/16 frontend research the recent `ui/` commits came from).
 
 ## Registered tools (see `belt list` for live status)
 
@@ -172,5 +210,6 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
    reads/writes those dirs, not the hub defaults (warns once at import).
    `L4E_BACKUP_DIR` redirects `belt backup`'s output root; `L4E_LMSTUDIO_BASE`/
    `L4E_OLLAMA_BASE` redirect the LLM backends; `L4E_LOCK_STALE_MS` sets the
-   store-lock stale window == waiter budget (default 10000 ms) (these do NOT
-   trigger the import warning).
+   store-lock stale window == waiter budget (default 10000 ms); `L4E_SITE_DIR` points
+   `scripts/gen-site-registry.mjs` at the qfinstall checkout (default
+   `C:\Users\Falki\Documents\code`) (these do NOT trigger the import warning).

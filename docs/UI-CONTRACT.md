@@ -24,7 +24,7 @@ finds a gap here reports it, it does not patch the shell.
 export const tab = {
   id: "tools",            // hash route #tools, section #tab-tools, nav order key
   title: "Tools",         // nav label + h2 text
-  order: 20,              // nav order (overview 10, tools 20, ideas 30, logic 40,
+  order: 20,              // nav order (home 5, overview 10, tools 20, ideas 30, logic 40,
                           // memory 50, outputs 60, backends 70, doctor 80)
   hint: "…",              // muted guidance line, visible only when hints are on
   poll: true,             // false → shell never calls render() on state updates
