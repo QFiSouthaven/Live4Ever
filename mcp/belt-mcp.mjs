@@ -21,6 +21,25 @@ const HUB = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PROTOCOL = "2024-11-05";
 const SERVER_INFO = { name: "live4ever-belt", version: "1.0.0" };
 
+// Dual-agent orchestration pipeline (operator-set 2026-12-23): Claude Code is
+// the primary orchestrator (architecture/planning), Gemma 4 the primary
+// executor (strict code generation). Implementation calls through belt_llm
+// default to the executor's model and source-only system prompt unless the
+// caller overrides either. The model id must be one LM Studio actually has
+// loaded — lib/llm.mjs refuses unverifiable names (model management is
+// operator-only), so a wrong default errors clearly instead of silently
+// answering from another model.
+const ORCHESTRATION = {
+  orchestrator: { agent: "claude-code", role: "architecture/planning" },
+  executor: {
+    agent: "gemma-4",
+    role: "strict code generation",
+    endpoint: lib.LMSTUDIO_BASE, // lib/paths export — honors the L4E_LMSTUDIO_BASE seam
+    model: "gemma-4-12b-it-heretic-qat",
+    systemPrompt: "You are a code generator. Return ONLY source code — no prose, no explanations, no markdown fences, no planning notes, no conversational filler. If the request cannot be expressed as code, return the closest valid source file.",
+  },
+};
+
 const TOOLS = [
   { name: "belt_list", description: "List every tool in the Live4Ever belt with live running status.", inputSchema: { type: "object", properties: {} } },
   { name: "belt_info", description: "Full manifest for one tool: paths, capabilities, run command, docs, ports.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
@@ -39,7 +58,7 @@ const TOOLS = [
   { name: "belt_call", description: "Call any belt tool's REST API by id, without knowing its port. E.g. id=drive-app-builder, method=POST, path=/api/request, body={...}. Set autoStart=true to launch the tool and wait for its port if it is down.", inputSchema: { type: "object", properties: { id: { type: "string" }, method: { type: "string" }, path: { type: "string" }, body: { type: "object" }, autoStart: { type: "boolean" } }, required: ["id", "method", "path"] } },
   { name: "belt_route", description: "Route a free-form wish to the best belt tool (the diagram's 'tool selection'). LLM-assisted pick validated against the catalog, deterministic lexical fallback. Returns {tool, why, method, ranked}.", inputSchema: { type: "object", properties: { wish: { type: "string" }, useLlm: { type: "boolean" } }, required: ["wish"] } },
   { name: "belt_ensure_up", description: "Start a tool if it is down and wait until its port/health answers. The autonomy primitive — call before belt_call when unsure.", inputSchema: { type: "object", properties: { id: { type: "string" }, timeoutMs: { type: "number" } }, required: ["id"] } },
-  { name: "belt_llm", description: "One-shot chat completion: tries a model ladder on LM Studio (:1234), falls back to Ollama (:11434); returns the text plus the backend that served it.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, model: { type: "string" }, system: { type: "string" } }, required: ["prompt"] } },
+  { name: "belt_llm", description: "One-shot chat completion — the executor leg of the dual-agent pipeline: defaults to the configured executor model (Gemma 4 on LM Studio) with its source-only system prompt; an explicit model/system overrides, and the ladder (LM Studio → approved backends → Ollama) still applies. Returns the text plus the backend that served it.", inputSchema: { type: "object", properties: { prompt: { type: "string" }, model: { type: "string" }, system: { type: "string" } }, required: ["prompt"] } },
   { name: "belt_logs", description: "Tail the captured log of a tool started via belt_start.", inputSchema: { type: "object", properties: { id: { type: "string" }, n: { type: "number" } }, required: ["id"] } },
   { name: "idea_next", description: "Pick the next actionable idea (status=new, lowest complexity first) with its linked actions.", inputSchema: { type: "object", properties: {} } },
   { name: "idea_build", description: "Hand an idea to the drive-app-builder (starts it if needed, POSTs to /api/request). Long-running; use dryRun=true to preview the prompt. By default the generated app is exported and compile-verified (npm install + npm run build via the builder's verify-build job) and only marked 'built' if verification passes; pass verify=false to skip.", inputSchema: { type: "object", properties: { id: { type: "string" }, dryRun: { type: "boolean" }, verify: { type: "boolean" } }, required: ["id"] } },
@@ -111,7 +130,12 @@ const handlers = {
   },
   belt_llm: async ({ prompt, model, system }) => {
     if (!lib.llmChat) return { error: "belt_llm not available in this lib build" };
-    return await lib.llmChat(need(prompt, "prompt"), { model, system });
+    // dual-agent routing: implementation calls default to the executor
+    // (Gemma 4 + source-only prompt); explicit args win
+    return await lib.llmChat(need(prompt, "prompt"), {
+      model: model || ORCHESTRATION.executor.model,
+      system: system || ORCHESTRATION.executor.systemPrompt,
+    });
   },
   belt_logs: async ({ id, n }) => {
     if (!lib.tailLog) return { error: "belt_logs not available in this lib build" };
