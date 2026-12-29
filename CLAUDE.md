@@ -171,6 +171,17 @@ the registry may hold remote API keys; listings redact them), `runtime.json` (pi
 | memory-hub | P0 file-based agent memory (E:\P0) — HTTP API via `belt start memory-hub` | 4820 |
 | foundry-player | Python agent suite (supervisor/conductor/harness/GUI) | — |
 
+Those eight manifests resolve to five upstream repos, linked into this repo as git
+submodules under `vendors/`: `APL` (prompt-enhancer + round-robin + apl-development, one
+repo whose subdirs the manifests name), `aether-shunt-version-3` (aether-shunt +
+aether-bridge), `drive-app-builder`, `foundry-player` and `P0` (memory-hub). Each submodule
+is pinned to the commit the belt actually runs — for `APL` and `aether-shunt-version-3` that
+is the `windows-*` branch, not `main`, whose histories are unrelated to those copies.
+`vendors/` is the link, **not** the runtime path: the manifests' `path` fields still name the
+standalone working copies (`C:\Dev\Claude\Projects\...`, `/home/falki/projects/...`), so
+`belt start` behaviour is unchanged. `qfinstall-site` and the stray
+`C:\Users\Falki\round-robin` are deliberately not vendored.
+
 ## Shared substrate
 
 - **LM Studio at `127.0.0.1:1234`** is the LLM backend nearly everything uses.
