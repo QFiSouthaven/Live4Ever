@@ -1,0 +1,20 @@
+[submodule "vendors/APL"]
+	path = vendors/APL
+	url = https://github.com/QFiSouthaven/APL.git
+	branch = windows-master
+[submodule "vendors/aether-shunt-version-3"]
+	path = vendors/aether-shunt-version-3
+	url = https://github.com/QFiSouthaven/Shunt-version-3.git
+	branch = windows-main
+[submodule "vendors/drive-app-builder"]
+	path = vendors/drive-app-builder
+	url = https://github.com/QFiSouthaven/drive-app-builder.git
+	branch = master
+[submodule "vendors/foundry-player"]
+	path = vendors/foundry-player
+	url = https://github.com/QFiSouthaven/foundry-player.git
+	branch = main
+[submodule "vendors/P0"]
+	path = vendors/P0
+	url = https://github.com/QFiSouthaven/P0.git
+	branch = main
